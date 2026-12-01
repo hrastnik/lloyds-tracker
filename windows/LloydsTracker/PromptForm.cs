@@ -21,6 +21,7 @@ internal sealed class PromptController
         Action onSnooze)
     {
         if (IsVisible) return;
+        FocusReturn.Remember();
 
         var form = new PromptForm(
             request, style, history,
@@ -52,6 +53,7 @@ internal sealed class PromptController
         if (_form is { IsDisposed: false } f)
         {
             _form = null;
+            FocusReturn.Restore(f);
             f.CloseQuietly();
             f.Dispose();
         }

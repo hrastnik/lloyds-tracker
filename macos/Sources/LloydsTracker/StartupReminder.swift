@@ -25,6 +25,7 @@ final class StartupReminderController {
         onDismiss: @escaping () -> Void
     ) {
         guard window == nil else { return }
+        FocusReturn.remember()
 
         let model = StartupReminderModel(startOptions: startOptions)
         let view = StartupReminderView(
@@ -84,6 +85,7 @@ final class StartupReminderController {
     }
 
     func close() {
+        if window != nil { FocusReturn.restoreSoon() }
         window?.orderOut(nil)
         window = nil
         model = nil

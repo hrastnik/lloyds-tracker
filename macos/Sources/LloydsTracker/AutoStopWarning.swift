@@ -18,6 +18,7 @@ final class AutoStopWarningController {
         onDismiss: @escaping () -> Void
     ) {
         guard window == nil else { return }
+        FocusReturn.remember()
 
         let view = AutoStopWarningView(
             stopAt: stopAt,
@@ -65,6 +66,7 @@ final class AutoStopWarningController {
     }
 
     func close() {
+        if window != nil { FocusReturn.restoreSoon() }
         window?.orderOut(nil)
         window = nil
     }

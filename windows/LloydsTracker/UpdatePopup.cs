@@ -15,6 +15,7 @@ internal sealed class UpdatePopupController
     public void Show(AvailableUpdate update, string currentVersion, Action onDownload)
     {
         if (IsVisible) return;
+        FocusReturn.Remember();
         var form = new UpdatePopupForm(update, currentVersion,
             onDownload: () => { Close(); onDownload(); },
             onDismiss: Close);
@@ -25,7 +26,7 @@ internal sealed class UpdatePopupController
 
     public void Close()
     {
-        if (_form is { IsDisposed: false } f) { _form = null; f.Close(); f.Dispose(); }
+        if (_form is { IsDisposed: false } f) { _form = null; FocusReturn.Restore(f); f.Close(); f.Dispose(); }
         else _form = null;
     }
 }

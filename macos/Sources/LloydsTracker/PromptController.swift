@@ -48,6 +48,48 @@ enum PanelFade {
     }
 }
 
+/// Vraća fokus aplikaciji u kojoj si radio kad je pop-up iskočio.
+///
+/// Pop-up koji postane key aktivira Tracker — i fullscreen prompt (`NSApp.activate`) i
+/// floating `nonactivatingPanel` nakon `makeKey`. Kad se zatvori, Tracker ostane aktivan bez
+/// ijednog prozora (status item ga drži "živim"), pa tipkanje nakon Entera ne ide nikamo.
+/// Svaki pop-up zato u `show` zapamti aplikaciju sprijeda, a u `close` joj vrati fokus.
+@MainActor
+enum FocusReturn {
+    private static var app: NSRunningApplication?
+
+    /// Zovi na početku `show`, prije nego pop-up išta aktivira. Ako je sprijeda Tracker sam
+    /// (otvoren Pregled dana, ili pop-up koji odmah slijedi prethodni), zadrži prijašnju.
+    static func remember() {
+        guard let front = NSWorkspace.shared.frontmostApplication,
+              front.processIdentifier != NSRunningApplication.current.processIdentifier
+        else { return }
+        app = front
+    }
+
+    /// Zovi u `close`. Odgođeno za ciklus da se stigne pojaviti ono što odgovor otvara
+    /// (sljedeći prompt, Pregled dana) — tad fokus ostaje kod nas.
+    static func restoreSoon() {
+        DispatchQueue.main.async {
+            Task { @MainActor in restore() }
+        }
+    }
+
+    private static func restore() {
+        guard NSApp.isActive, NSApp.keyWindow == nil,
+              // Pravi prozor (Pregled dana, Postavke) ili drugi pop-up (npr. prompt za
+              // nadoknadu odmah nakon Starta, koji tipkovnicu uzima tek nakon `keyDelay`)
+              // — fokus ostaje kod nas.
+              !NSApp.windows.contains(where: {
+                  $0.isVisible && ($0.styleMask.contains(.titled) || $0 is KeyablePanel || $0 is KeyableWindow)
+              }),
+              let app, !app.isTerminated
+        else { return }
+        NSApp.yieldActivation(to: app)
+        app.activate(options: [])
+    }
+}
+
 /// Promjenjivo stanje perioda dok je prompt vidljiv. Kad neodgovoren prompt "preživi"
 /// granicu intervala, produžimo `end` (skupno vrijeme) umjesto da otvaramo novi prompt.
 @MainActor
@@ -146,6 +188,7 @@ final class PromptController {
         onSnooze: @escaping () -> Void
     ) {
         guard window == nil else { return }
+        FocusReturn.remember()
 
         let model = PromptModel(start: request.start, end: request.end ?? Date())
         self.model = model
@@ -248,6 +291,7 @@ final class PromptController {
     }
 
     func close() {
+        if window != nil { FocusReturn.restoreSoon() }
         window?.orderOut(nil)
         window = nil
         model = nil

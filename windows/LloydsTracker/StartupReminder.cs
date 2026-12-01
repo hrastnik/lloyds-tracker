@@ -25,6 +25,7 @@ internal sealed class StartupReminderController
     public void Show(string dayTitle, IReadOnlyList<DateTime> startOptions, Action<DateTime?> onStart, Action onDismiss)
     {
         if (IsVisible) return;
+        FocusReturn.Remember();
         var form = new StartupReminderForm(dayTitle, startOptions,
             onStart: from => { Close(); onStart(from); },
             onDismiss: () => { Close(); onDismiss(); });
@@ -51,7 +52,7 @@ internal sealed class StartupReminderController
 
     public void Close()
     {
-        if (_form is { IsDisposed: false } f) { Forget(); f.Close(); f.Dispose(); }
+        if (_form is { IsDisposed: false } f) { Forget(); FocusReturn.Restore(f); f.Close(); f.Dispose(); }
         else Forget();
     }
 

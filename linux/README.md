@@ -360,5 +360,9 @@ linux/src/
   compositor uzeo, pa Linux port tipke u tom međuvremenu **odbacuje** (hvata ih u capture
   fazi) i tek onda fokusira polje. Efekt je isti tamo gdje je važan — ništa ne završi u
   promptu — ali te tipke su izgubljene, a ne isporučene prethodnoj aplikaciji.
+- **Povratak fokusa.** macOS i Windows nakon zatvaranja pop-upa izričito vrate fokus
+  aplikaciji u kojoj si radio (`FocusReturn`). GTK4 ne može aktivirati tuđi prozor (Wayland
+  to ne dopušta), pa Linux port nema pandan — fokus nakon zatvaranja vraća window manager /
+  compositor, što GNOME i KDE rade sami.
 - **Cmd+Tab pandan** ne postoji: aplikacija je tray-only i prozori se pojave u pregledu
   prozora samo dok su otvoreni.

@@ -17,6 +17,7 @@ internal sealed class AutoStopWarningController
     public void Show(DateTime stopAt, double lead, Action<int> onExtend, Action onStopNow, Action onDismiss)
     {
         if (IsVisible) return;
+        FocusReturn.Remember();
         var form = new AutoStopWarningForm(stopAt, lead,
             onExtend: minutes => { Close(); onExtend(minutes); },
             onStopNow: () => { Close(); onStopNow(); },
@@ -28,7 +29,7 @@ internal sealed class AutoStopWarningController
 
     public void Close()
     {
-        if (_form is { IsDisposed: false } f) { _form = null; f.Close(); f.Dispose(); }
+        if (_form is { IsDisposed: false } f) { _form = null; FocusReturn.Restore(f); f.Close(); f.Dispose(); }
         else _form = null;
     }
 }

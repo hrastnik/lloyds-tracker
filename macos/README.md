@@ -38,6 +38,8 @@ Zahtjevi: macOS 14+, Xcode toolchain (Swift 6).
 
 Pop-upi se pojavljuju **s fade-inom**, a tipkovnicu preuzimaju ~0.9 s nakon toga — prompt koji
 iskoči dok pišeš u drugoj aplikaciji tako ne presretne ostatak rečenice (ni ne pregazi pre-fill).
+Kad pop-up zatvoriš (Enter, Preskoči, Start…), fokus se **vraća aplikaciji u kojoj si radio**
+— osim ako je otvoren Pregled dana ili Postavke.
 
 ### Preskakanje prompta
 

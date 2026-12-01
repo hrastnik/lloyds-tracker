@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using WinFormsTimer = System.Windows.Forms.Timer;
 
@@ -190,6 +191,62 @@ internal static class PanelFade
         };
         arm.Start();
     }
+}
+
+/// <summary>Gives the keyboard back to the window you were working in when the pop-up
+/// appeared (macOS <c>FocusReturn</c>).
+///
+/// A pop-up that took the keyboard (<see cref="PanelFade"/> → <c>Activate()</c>) leaves
+/// Windows to pick the next active window when it closes, and for a topmost tray form that
+/// is not reliably the one you came from — typing after Enter can land nowhere. So every
+/// pop-up remembers the foreground window in <c>Show</c> and hands it back in <c>Close</c>.</summary>
+internal static class FocusReturn
+{
+    private static IntPtr _window;
+
+    /// <summary>Call at the start of <c>Show</c>, before the pop-up activates anything. If our
+    /// own window is in front (Pregled dana, or a pop-up right after the previous one), keep the
+    /// earlier one.</summary>
+    public static void Remember()
+    {
+        var hwnd = GetForegroundWindow();
+        if (hwnd == IntPtr.Zero) return;
+        GetWindowThreadProcessId(hwnd, out uint pid);
+        if (pid == (uint)Environment.ProcessId) return;
+        _window = hwnd;
+    }
+
+    /// <summary>Call in <c>Close</c> <b>before</b> the form closes — only the foreground
+    /// process may hand the foreground over, so afterwards it would be too late. Only while the
+    /// pop-up holds the keyboard: if you clicked elsewhere meanwhile (or it closes before it took
+    /// the keyboard), the keyboard is already where you want it.</summary>
+    public static void Restore(Form form)
+    {
+        if (!form.IsHandleCreated || GetForegroundWindow() != form.Handle) return;
+        // Another window of ours is open (Pregled dana, Postavke, another pop-up) — the
+        // keyboard stays with us and Windows hands it to that window.
+        if (Application.OpenForms.Cast<Form>().Any(f => f != form && f.Visible)) return;
+        if (_window == IntPtr.Zero || !IsWindow(_window) || !IsWindowVisible(_window)) return;
+        SetForegroundWindow(_window);
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
 }
 
 /// <summary>A label that draws its text with fixed inter-character spacing (tracking),

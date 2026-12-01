@@ -11,6 +11,7 @@ final class UpdatePopupController {
 
     func show(update: AvailableUpdate, currentVersion: String, onDownload: @escaping () -> Void) {
         guard window == nil else { return }
+        FocusReturn.remember()
 
         let view = UpdatePopupView(
             update: update,
@@ -47,6 +48,7 @@ final class UpdatePopupController {
     }
 
     func close() {
+        if window != nil { FocusReturn.restoreSoon() }
         window?.orderOut(nil)
         window = nil
     }

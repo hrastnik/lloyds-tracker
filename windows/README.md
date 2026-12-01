@@ -54,7 +54,9 @@ Isto kao macOS verzija:
 
 Pop-upi se pojavljuju **s fade-inom**, a tipkovnicu preuzimaju ~0.9 s nakon toga — prompt koji
 iskoči dok pišeš u drugoj aplikaciji tako ne presretne ostatak rečenice (ni ne pregazi
-pre-fill). Do tada prozor stoji vidljiv, ali neaktivan (`ShowWithoutActivation`).
+pre-fill). Do tada prozor stoji vidljiv, ali neaktivan (`ShowWithoutActivation`). Kad pop-up
+zatvoriš (Enter, Preskoči, Start…), fokus se **vraća prozoru u kojem si radio**
+(`FocusReturn`, `SetForegroundWindow` prije zatvaranja).
 
 Tipkovnica: **Tab** ide samo po poljima i gumbima (ne po natpisima i ukrasima), gumb s
 fokusom ima obrub i pritišće se s **Enter** / **Space** — u izborniku, pregledu dana (i
@@ -302,7 +304,7 @@ windows/LloydsTracker/
 ├── LaunchAtLogin.cs          # registry Run key
 ├── Store.cs                  # JSON pohrana (+ konverteri za macOS schema)
 ├── Models.cs                 # Entry, AppSettings, PromptRequest, grupiranje
-├── UiKit.cs                  # brand fontovi, FlatButton, TrackedLabel, CardPanel, PanelFade
+├── UiKit.cs                  # brand fontovi, FlatButton, TrackedLabel, CardPanel, PanelFade, FocusReturn
 └── Theme.cs                  # Lloyds boje i hr-HR formatiranje
 ```
 
@@ -320,6 +322,7 @@ windows/LloydsTracker/
 | `AppIcon.icns` + `.accessory`/`.regular` (Cmd+Tab) | `Form.Icon` (prozori su ionako u Alt+Tab) |
 | `NSSound("Glass")` | `SystemSounds.Asterisk` |
 | `PanelFade` (`NSAnimationContext` + odgođeni `makeKey`) | `PanelFade` (timer nad `Form.Opacity` + odgođeni `Activate()`) |
+| `FocusReturn` (`frontmostApplication` → `activate`) | `FocusReturn` (`GetForegroundWindow` → `SetForegroundWindow`) |
 | `EntryEditor` (uređivač u listi, `@State draft`) | `EntryEditor : Control` koji preživi `LayoutContent` |
 | SwiftUI `DatePicker(.hourAndMinute)` | dva dark drop-downa (sat + minuta) |
 | `.help(…)` tooltip | `ToolTip.SetToolTip` |
