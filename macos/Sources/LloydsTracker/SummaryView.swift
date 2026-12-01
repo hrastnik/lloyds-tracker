@@ -1,10 +1,13 @@
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
 struct SummaryView: View {
     @ObservedObject var engine: TrackerEngine
 
-    @State private var date = Date()
+    /// Današnji datum, osvježen kad prođe ponoć — bez izabranog dana pregled prati danas.
+    @State private var today = Date()
+    private let dayTick = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
     @State private var mode: Mode = .grouped
     @State private var copied = false
     /// Unos koji se uređuje ili dodaje u kronološkom pregledu (nil = uređivač zatvoren).
@@ -16,6 +19,7 @@ struct SummaryView: View {
         var id: String { rawValue }
     }
 
+    private var date: Date { engine.summaryDay.date(today: today) }
     private var dayKey: String { Store.dayKey(date) }
 
     private var entries: [Entry] {
@@ -44,32 +48,54 @@ struct SummaryView: View {
         .background(Color.lloydsBlack)
         .preferredColorScheme(.dark)
         .tint(Color.lloydsYellow)
-        .onAppear(perform: takeDayRequest)
-        .onChange(of: engine.summaryDayRequest) { takeDayRequest() }
+        .onAppear {
+            refreshToday()
+            engine.summaryDay.entered()
+        }
+        .onReceive(dayTick) { _ in refreshToday() }
+        // Odlazak s prozora (zatvaranje, drugi prozor) pamti se za `SummaryDay.reopen`.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+            guard isSummaryWindow(note) else { return }
+            refreshToday()
+            engine.summaryDay.entered()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+            if isSummaryWindow(note) { engine.summaryDay.left() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            if isSummaryWindow(note) { engine.summaryDay.left() }
+        }
         // Uređivač pripada danu i prikazu u kojem je otvoren.
         .onChange(of: dayKey) { draft = nil }
         .onChange(of: mode) { if mode == .grouped { draft = nil } }
         .onChange(of: engine.settings.mergeAdjacentEntries) { draft = nil }
     }
 
-    /// Kraj dana otvara pregled na dan koji je upravo zatvoren — i kad je prozor već otvoren.
-    private func takeDayRequest() {
-        guard let day = engine.summaryDayRequest else { return }
-        engine.summaryDayRequest = nil
-        date = day
+    private func refreshToday() {
+        let now = Date()
+        if !Calendar.current.isDate(today, inSameDayAs: now) { today = now }
+    }
+
+    private func isSummaryWindow(_ note: Notification) -> Bool {
+        (note.object as? NSWindow)?.title == "Pregled dana"
     }
 
     private var header: some View {
         VStack(spacing: 10) {
-            HStack {
-                dayButton("chevron.left", by: -1, help: "Prethodni dan")
-                Spacer()
+            // Naslov u ZStacku ostaje centriran i kad se pojavi gumb "Danas".
+            ZStack {
                 Text(Fmt.dayTitle.string(from: date))
                     .font(.system(size: 15, weight: .heavy))
                     .foregroundStyle(.white)
-                Spacer()
-                dayButton("chevron.right", by: 1, help: "Sljedeći dan")
-                    .disabled(Calendar.current.isDateInToday(date))
+                HStack(spacing: 4) {
+                    dayButton("chevron.left", by: -1, help: "Prethodni dan")
+                    Spacer()
+                    if engine.summaryDay.pinned != nil {
+                        todayButton
+                    }
+                    dayButton("chevron.right", by: 1, help: "Sljedeći dan")
+                        .disabled(Calendar.current.isDate(date, inSameDayAs: today))
+                }
             }
 
             HStack(spacing: 16) {
@@ -96,7 +122,8 @@ struct SummaryView: View {
     /// Strelica za promjenu dana — cijela pločica (ne samo glif) prima klik.
     private func dayButton(_ systemName: String, by days: Int, help: String) -> some View {
         HoverButton(cornerRadius: 8, hoverFill: Color.lloydsYellow.opacity(0.12)) {
-            date = Calendar.current.date(byAdding: .day, value: days, to: date) ?? date
+            let day = Calendar.current.date(byAdding: .day, value: days, to: date) ?? date
+            engine.summaryDay.show(day, today: today)
         } label: { _ in
             Image(systemName: systemName)
                 .font(.system(size: 14, weight: .bold))
@@ -105,6 +132,20 @@ struct SummaryView: View {
         }
         .help(help)
         .modifier(DimWhenDisabled())
+    }
+
+    /// Vidljiv samo na prošlom danu — jednim klikom natrag na danas.
+    private var todayButton: some View {
+        HoverButton(cornerRadius: 8, hoverFill: Color.lloydsYellow.opacity(0.12)) {
+            engine.summaryDay.show(today, today: today)
+        } label: { _ in
+            Text("Danas")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(Color.lloydsYellow)
+                .padding(.horizontal, 10)
+                .frame(height: 32)
+        }
+        .help("Natrag na današnji dan")
     }
 
     /// Spajanje susjednih unosa je postavka (pamti se), ali se toggle-a ovdje jer vrijedi
@@ -375,4 +416,33 @@ struct SummaryView: View {
 private struct DimWhenDisabled: ViewModifier {
     @Environment(\.isEnabled) private var isEnabled
     func body(content: Content) -> some View { content.opacity(isEnabled ? 1 : 0.3) }
+}
+
+// MARK: - Dan pregleda
+
+/// Koji dan pokazuje "Pregled dana". Bez izabranog dana prati današnji (i preko ponoći).
+/// Prošli dan na koji je korisnik sam otišao ostaje dok se prozoru vraća unutar `keepFor` —
+/// duže od toga vjerojatno više ne čita taj dan, pa ga ručno otvaranje vrati na danas.
+struct SummaryDay: Equatable {
+    static let keepFor: TimeInterval = 10 * 60
+
+    /// Prošli dan koji je korisnik izabrao (nil = danas).
+    private(set) var pinned: Date?
+    /// Kad je prozor zadnji put zatvoren ili izgubio fokus (nil = u fokusu, ili nije bio otvoren).
+    private(set) var leftAt: Date?
+
+    func date(today: Date = Date()) -> Date { pinned ?? today }
+
+    /// Strelice, gumb "Danas" i kraj dana — današnji dan znači "prati danas".
+    mutating func show(_ day: Date, today: Date = Date()) {
+        pinned = Calendar.current.isDate(day, inSameDayAs: today) ? nil : day
+    }
+
+    /// Ručno otvaranje (meni) — i kad je prozor otvoren u pozadini.
+    mutating func reopen(now: Date = Date()) {
+        if let leftAt, now.timeIntervalSince(leftAt) > Self.keepFor { pinned = nil }
+    }
+
+    mutating func left(now: Date = Date()) { leftAt = now }
+    mutating func entered() { leftAt = nil }
 }

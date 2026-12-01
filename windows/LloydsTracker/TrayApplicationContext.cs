@@ -10,6 +10,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly NotifyIcon _tray;
     private readonly MenuBarPopover _popover;
     private SummaryForm? _summary;
+    private readonly SummaryDay _summaryDay = new();
     private SettingsForm? _settings;
 
     private long _lastHidden;
@@ -27,7 +28,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _tray.MouseClick += OnTrayClick;
         _tray.ContextMenuStrip = BuildTrayMenu();
 
-        _popover = new MenuBarPopover(_engine, () => OpenSummary(), OpenSettings, Quit);
+        _popover = new MenuBarPopover(_engine, OpenSummary, OpenSettings, Quit);
         _popover.VisibleChanged += (_, _) => { if (!_popover.Visible) _lastHidden = Environment.TickCount64; };
 
         _engine.OpenSummary = day => OpenSummary(day);
@@ -61,19 +62,21 @@ internal sealed class TrayApplicationContext : ApplicationContext
     }
 
     /// <summary><paramref name="day"/> — the day to show (the end of the day opens it on the day
-    /// just closed, also when the window is already open); from the menu an open window stays on
-    /// its day.</summary>
+    /// just closed, also when the window is already open). From the menu a past day the user
+    /// picked stays only if they left the window less than <see cref="SummaryDay.KeepFor"/> ago.</summary>
     private void OpenSummary(DateTime? day = null)
     {
+        // Prije Activate — fokus briše vrijeme odlaska.
+        if (day is DateTime d) _summaryDay.Show(d, DateTime.Now);
+        else _summaryDay.Reopen(DateTime.Now);
         if (_summary is { IsDisposed: false })
         {
-            if (day is DateTime d) _summary.ShowDay(d);
-            else _summary.RefreshData();
+            _summary.RefreshData();
             _summary.WindowState = FormWindowState.Normal;
             _summary.Activate();
             return;
         }
-        _summary = new SummaryForm(_engine, day ?? DateTime.Now);
+        _summary = new SummaryForm(_engine, _summaryDay);
         _summary.FormClosed += (_, _) => _summary = null;
         _summary.Show();
         _summary.Activate();

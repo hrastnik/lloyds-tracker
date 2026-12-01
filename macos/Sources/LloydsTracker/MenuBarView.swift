@@ -298,8 +298,9 @@ struct MenuBarView: View {
                     }
                     if hidden > 0 {
                         Button {
+                            // Ovo su raniji unosi današnjeg dana — uvijek danas.
+                            engine.summaryDay.show(Date())
                             NSApp.activate(ignoringOtherApps: true)
-                            engine.summaryDayRequest = nil
                             openWindow(id: "summary")
                         } label: {
                             Text("… i još \(hidden) ranijih — Pregled dana")
@@ -339,9 +340,9 @@ struct MenuBarView: View {
     private var footer: some View {
         HStack {
             footerLink("Pregled dana") {
+                // Prije aktivacije — ona prozoru vrati fokus, a fokus briše vrijeme odlaska.
+                engine.summaryDay.reopen()
                 NSApp.activate(ignoringOtherApps: true)
-                // Ručno otvaranje ne preuzima zahtjev kraja dana koji nitko nije otvorio.
-                engine.summaryDayRequest = nil
                 openWindow(id: "summary")
             }
             Spacer()

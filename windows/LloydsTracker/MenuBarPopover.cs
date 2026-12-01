@@ -14,7 +14,8 @@ internal sealed class MenuBarPopover : Form
     private const int MaxVisibleEntries = 8;
 
     private readonly TrackerEngine _engine;
-    private readonly Action _openSummary;
+    /// <summary>null = ručno otvaranje (prošli dan ostaje ako se korisnik brzo vrati), inače taj dan.</summary>
+    private readonly Action<DateTime?> _openSummary;
     private readonly Action _openSettings;
     private readonly Action _quit;
 
@@ -27,7 +28,7 @@ internal sealed class MenuBarPopover : Form
     /// would be a new window every time, never disposed.</summary>
     private ContextMenuStrip? _pauseMenu;
 
-    public MenuBarPopover(TrackerEngine engine, Action openSummary, Action openSettings, Action quit)
+    public MenuBarPopover(TrackerEngine engine, Action<DateTime?> openSummary, Action openSettings, Action quit)
     {
         _engine = engine;
         _openSummary = openSummary;
@@ -353,7 +354,8 @@ internal sealed class MenuBarPopover : Form
                 Font = Brand.Ui(8f, FontStyle.Underline), Align = ContentAlignment.MiddleLeft,
                 BackColor = Palette.Black, Size = new Size(Width_ - Brand.S(32), Brand.S(18)), Location = new Point(Brand.S(16), rowY + Brand.S(2)),
             };
-            more.Click += (_, _) => { HidePopover(); _openSummary(); };
+            // Ovo su raniji unosi današnjeg dana — uvijek danas.
+            more.Click += (_, _) => { HidePopover(); _openSummary(DateTime.Now); };
             Controls.Add(more);
             rowY += Brand.S(20);
         }
@@ -391,7 +393,7 @@ internal sealed class MenuBarPopover : Form
     {
         int top = y + Brand.S(10);
         var summary = FooterLink("Pregled dana", new Point(Brand.S(16), top));
-        summary.Click += (_, _) => { HidePopover(); _openSummary(); };
+        summary.Click += (_, _) => { HidePopover(); _openSummary(null); };
         Controls.Add(summary);
 
         var settings = FooterLink("Postavke…", Point.Empty);

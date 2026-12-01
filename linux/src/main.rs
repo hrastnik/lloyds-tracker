@@ -35,7 +35,7 @@ use crate::engine::{Effect, TrackerEngine};
 use crate::prompt::PromptWindow;
 use crate::settings_window::SettingsWindow;
 use crate::startup_reminder::StartupReminder;
-use crate::summary::SummaryWindow;
+use crate::summary::{SummaryDay, SummaryWindow};
 use crate::tray::{LloydsTray, TrayCommand, TraySnapshot};
 use crate::update::UpdateChecker;
 use crate::update_popup::UpdatePopup;
@@ -60,6 +60,8 @@ pub struct App {
     auto_stop: RefCell<Option<Rc<AutoStopWarning>>>,
     update_popup: RefCell<Option<Rc<UpdatePopup>>>,
     summary: RefCell<Option<Rc<SummaryWindow>>>,
+    /// Koji dan pokazuje pregled — ovdje, jer mora preživjeti zatvaranje prozora.
+    pub summary_day: RefCell<SummaryDay>,
     settings: RefCell<Option<Rc<SettingsWindow>>>,
 }
 
@@ -76,6 +78,7 @@ impl App {
             auto_stop: RefCell::new(None),
             update_popup: RefCell::new(None),
             summary: RefCell::new(None),
+            summary_day: RefCell::new(SummaryDay::default()),
             settings: RefCell::new(None),
         })
     }
@@ -254,18 +257,22 @@ impl App {
     // MARK: - Prozori
 
     /// `day` — dan koji treba pokazati (kraj dana ga otvara na dan koji je upravo zatvoren, i
-    /// kad je prozor već otvoren); iz menija otvoren prozor ostaje na svom danu.
+    /// kad je prozor već otvoren). Iz menija izabrani prošli dan ostaje samo ako je korisnik
+    /// otišao s prozora prije manje od `SummaryDay::KEEP_FOR`.
     fn open_summary(self: &Rc<Self>, day: Option<DateTime<Local>>) {
+        // Prije `present` — fokus briše vrijeme odlaska.
+        match day {
+            Some(day) => self.summary_day.borrow_mut().show(day, Local::now()),
+            None => self.summary_day.borrow_mut().reopen(Local::now()),
+        }
         let existing = self.summary.borrow().clone();
         match existing {
             Some(window) => {
-                if let Some(day) = day {
-                    window.show_day(day);
-                }
+                window.refresh();
                 window.present();
             }
             None => {
-                let window = SummaryWindow::new(self, day.unwrap_or_else(Local::now));
+                let window = SummaryWindow::new(self);
                 *self.summary.borrow_mut() = Some(window);
             }
         }

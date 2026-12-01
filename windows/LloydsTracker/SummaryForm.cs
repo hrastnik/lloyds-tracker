@@ -12,7 +12,13 @@ internal sealed class SummaryForm : Form
     private readonly TrackerEngine _engine;
     /// <summary>Tooltip za gumbe u redovima (macOS `.help(…)`).</summary>
     private readonly ToolTip _tips = new();
-    private DateTime _date;
+    /// <summary>Koji dan se pokazuje — živi u <see cref="TrayApplicationContext"/>, jer mora
+    /// preživjeti zatvaranje prozora.</summary>
+    private readonly SummaryDay _day;
+    /// <summary>Dan koji je zadnji put iscrtan — uređivač pripada danu u kojem je otvoren.</summary>
+    private string? _shownDayKey;
+    /// <summary>Bez izabranog dana pregled prati danas — ovo ga prebaci preko ponoći.</summary>
+    private readonly System.Windows.Forms.Timer _dayTimer = new() { Interval = 30_000 };
     private ViewMode _mode = ViewMode.Grouped;
 
     private Panel _header = null!;
@@ -23,6 +29,7 @@ internal sealed class SummaryForm : Form
     private Label _pauseBadge = null!;
     private FlatButton _prevButton = null!;
     private FlatButton _nextButton = null!;
+    private FlatButton _todayButton = null!;
     /// <summary>Uređivač unosa u kronološkom pregledu (null = zatvoren). Preživljava
     /// <see cref="LayoutContent"/>, pa promjena u engineu ne prekida tipkanje.</summary>
     private EntryEditor? _editor;
@@ -31,13 +38,14 @@ internal sealed class SummaryForm : Form
     private FlatButton _chronoTab = null!;
     private FlatButton _mergeToggle = null!;
 
-    private string DayKey => Store.DayKey(_date);
+    private DateTime ShownDate => _day.Date(DateTime.Now);
+    private string DayKey => Store.DayKey(ShownDate);
     private IReadOnlyList<Entry> Entries => DayKey == _engine.CurrentDayKey ? _engine.Entries : Store.LoadDay(DayKey);
 
-    public SummaryForm(TrackerEngine engine, DateTime day)
+    public SummaryForm(TrackerEngine engine, SummaryDay day)
     {
         _engine = engine;
-        _date = day;
+        _day = day;
         Text = "Pregled dana";
         // Brand tile in the title bar / taskbar / Alt+Tab, like the macOS AppIcon.
         Icon = TrayIconFactory.Window;
@@ -49,6 +57,12 @@ internal sealed class SummaryForm : Form
 
         BuildChrome();
         _engine.Changed += OnEngineChanged;
+        // Odlazak s prozora (zatvaranje, drugi prozor) pamti se za `SummaryDay.Reopen`.
+        Activated += (_, _) => _day.Entered();
+        Deactivate += (_, _) => _day.Left(DateTime.Now);
+        FormClosed += (_, _) => _day.Left(DateTime.Now);
+        _dayTimer.Tick += (_, _) => { if (DayKey != _shownDayKey) Rebuild(); };
+        _dayTimer.Start();
         Rebuild();
     }
 
@@ -58,15 +72,8 @@ internal sealed class SummaryForm : Form
         if (DayKey == _engine.CurrentDayKey || _nextButton.Enabled == IsToday()) Rebuild();
     }
 
+    /// <summary>Svježi podaci i dan iz <see cref="SummaryDay"/> (kraj dana, ponovno otvaranje).</summary>
     public void RefreshData() => Rebuild();
-
-    /// <summary>Jump to a day — the editor belongs to the day it was opened on.</summary>
-    public void ShowDay(DateTime day)
-    {
-        if (Store.DayKey(day) != DayKey) CloseEditor(relayout: false);
-        _date = day;
-        Rebuild();
-    }
 
     private void BuildChrome()
     {
@@ -100,6 +107,23 @@ internal sealed class SummaryForm : Form
         _nextButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         _nextButton.Location = new Point(ClientSize.Width - Brand.S(12) - _nextButton.Width, Brand.S(10));
         _header.Controls.Add(_nextButton);
+
+        // Vidljiv samo na prošlom danu — jednim klikom natrag na danas.
+        _todayButton = new FlatButton
+        {
+            Text = "Danas", TextColor = Palette.Yellow, HoverFill = Palette.Yellow.With(0.12), CornerRadius = 8,
+            Font = Brand.Ui(9f, FontStyle.Bold), BackColor = Palette.Black, Size = new Size(Brand.S(64), Brand.S(34)),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right, Visible = false,
+        };
+        _todayButton.Location = new Point(_nextButton.Left - Brand.S(4) - _todayButton.Width, Brand.S(10));
+        _todayButton.Click += (_, _) =>
+        {
+            CloseEditor(relayout: false);
+            _day.Show(DateTime.Now, DateTime.Now);
+            Rebuild();
+        };
+        _tips.SetToolTip(_todayButton, "Natrag na današnji dan");
+        _header.Controls.Add(_todayButton);
 
         _dayLabel = new Label { AutoSize = false, TextAlign = ContentAlignment.MiddleCenter, Font = Brand.Ui(11.5f, FontStyle.Bold), ForeColor = Palette.White, BackColor = Palette.Black, Location = new Point(Brand.S(60), Brand.S(10)), Size = new Size(ClientSize.Width - Brand.S(120), Brand.S(34)), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
         _header.Controls.Add(_dayLabel);
@@ -149,7 +173,7 @@ internal sealed class SummaryForm : Form
     private void ShiftDay(int days)
     {
         CloseEditor(relayout: false);
-        _date = _date.AddDays(days);
+        _day.Show(ShownDate.AddDays(days), DateTime.Now);
         Rebuild();
     }
 
@@ -220,7 +244,12 @@ internal sealed class SummaryForm : Form
 
     private void Rebuild()
     {
-        _dayLabel.Text = Fmt.DayTitle(_date);
+        // Dan se promijenio izvana (kraj dana, ponovno otvaranje, ponoć) — uređivač pripada
+        // danu u kojem je otvoren.
+        if (_shownDayKey != null && DayKey != _shownDayKey) CloseEditor(relayout: false);
+        _shownDayKey = DayKey;
+        _dayLabel.Text = Fmt.DayTitle(ShownDate);
+        _todayButton.Visible = _day.Pinned != null;
         _nextButton.Enabled = !IsToday();
         _nextButton.TextColor = IsToday() ? Palette.Yellow.OverBlack(0.3) : Palette.Yellow;
         _nextButton.Invalidate();
@@ -406,7 +435,7 @@ internal sealed class SummaryForm : Form
         };
         add.Click += (_, _) =>
         {
-            var (start, end) = Summarize.SuggestedRange(Entries, _date, _engine.Settings);
+            var (start, end) = Summarize.SuggestedRange(Entries, ShownDate, _engine.Settings);
             _mode = ViewMode.Chronological;
             OpenEditor(EntryDraft.New(start, end, null));
         };
@@ -419,7 +448,7 @@ internal sealed class SummaryForm : Form
     {
         CloseEditor(relayout: false);
         string dayKey = DayKey;
-        var editor = new EntryEditor(draft, _date, () => Entries, _engine.History);
+        var editor = new EntryEditor(draft, ShownDate, () => Entries, _engine.History);
         editor.SaveRequested += (text, start, end, kind) =>
         {
             if (draft.Row is ChronoRow row) _engine.UpdateEntries(row, dayKey, text, start, end, kind);
@@ -456,7 +485,7 @@ internal sealed class SummaryForm : Form
 
     private void CopyOverview()
     {
-        string text = Summarize.ClipboardText(_date, Entries);
+        string text = Summarize.ClipboardText(ShownDate, Entries);
         try { Clipboard.SetText(text); } catch { /* clipboard can be transiently locked */ }
         if (_copied) return;
         _copied = true;
@@ -589,8 +618,40 @@ internal sealed class SummaryForm : Form
         if (disposing)
         {
             _engine.Changed -= OnEngineChanged;
+            _dayTimer.Dispose();
             _tips.Dispose();
         }
         base.Dispose(disposing);
     }
+}
+
+// MARK: - Dan pregleda
+
+/// <summary>Koji dan pokazuje "Pregled dana". Bez izabranog dana prati današnji (i preko ponoći).
+/// Prošli dan na koji je korisnik sam otišao ostaje dok se prozoru vraća unutar
+/// <see cref="KeepFor"/> — duže od toga vjerojatno više ne čita taj dan, pa ga ručno otvaranje
+/// vrati na danas.</summary>
+internal sealed class SummaryDay
+{
+    public static readonly TimeSpan KeepFor = TimeSpan.FromMinutes(10);
+
+    /// <summary>Prošli dan koji je korisnik izabrao (null = danas).</summary>
+    public DateTime? Pinned { get; private set; }
+    /// <summary>Kad je prozor zadnji put zatvoren ili izgubio fokus (null = u fokusu, ili nije
+    /// bio otvoren).</summary>
+    public DateTime? LeftAt { get; private set; }
+
+    public DateTime Date(DateTime today) => Pinned ?? today;
+
+    /// <summary>Strelice, gumb "Danas" i kraj dana — današnji dan znači "prati danas".</summary>
+    public void Show(DateTime day, DateTime today) => Pinned = day.Date == today.Date ? null : day;
+
+    /// <summary>Ručno otvaranje (meni, traka) — i kad je prozor otvoren u pozadini.</summary>
+    public void Reopen(DateTime now)
+    {
+        if (LeftAt is DateTime left && now - left > KeepFor) Pinned = null;
+    }
+
+    public void Left(DateTime now) => LeftAt = now;
+    public void Entered() => LeftAt = null;
 }

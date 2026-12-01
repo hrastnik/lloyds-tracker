@@ -77,6 +77,12 @@ Ikona (`AppIcon.icns`) se generira kod builda iz istog koda kao pločica u traci
 Dva taba: **Grupirano** (zbrojeno po opisu) i **Kronološki** (unos po unos, s ispravkom,
 dodavanjem i brisanjem).
 
+Otvara se na **današnjem danu** i prati ga (prozor ostavljen otvoren preko ponoći sam prijeđe
+na novi dan). Strelice ‹ › idu po danima, a na prošlom danu pojavi se gumb **Danas**. Prošli
+dan na koji si sam otišao ostaje i kad zatvoriš prozor ili prijeđeš u drugi — ali ako se
+prozoru ne vratiš **10 minuta**, iduće otvaranje iz menija vrati pregled na danas. Kraj dana
+ga otvara na upravo zatvorenom danu.
+
 Klik na bilo koji red u tabu **Kronološki** otvara **uređivač na mjestu reda**: vrijeme
 *od*/*do* upisuje se rukom (`9:30`, `930`, `9`…; strelice ↑/↓ pomiču za 5 min), uz opis (s
 izborom iz povijesti) i vrstu (rad/pauza). Trajanje se računa uživo, Enter sprema, Esc

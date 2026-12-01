@@ -4,7 +4,8 @@ use std::rc::Rc;
 use chrono::{DateTime, Duration, Local};
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box as GtkBox, Button, CheckButton, PolicyType, ScrolledWindow, ToggleButton, Window,
+    Align, Box as GtkBox, Button, CenterBox, CheckButton, PolicyType, ScrolledWindow,
+    ToggleButton, Window,
 };
 
 use crate::entry_edit::{EditTarget, EntryEditor};
@@ -35,7 +36,6 @@ struct Rendered {
 pub struct SummaryWindow {
     window: Window,
     app: Rc<App>,
-    date: RefCell<DateTime<Local>>,
     mode: RefCell<Mode>,
     title: gtk4::Label,
     work_badge: gtk4::Label,
@@ -44,15 +44,18 @@ pub struct SummaryWindow {
     merge_check: CheckButton,
     content: GtkBox,
     next_button: Button,
+    today_button: Button,
     chrono_toggle: ToggleButton,
     /// Otvoren uređivač u kronološkom prikazu — dok je otvoren, sadržaj se ne slaže
     /// ponovno (tick bi ga inače uništio usred tipkanja).
     editor: RefCell<Option<Rc<EntryEditor>>>,
     rendered: RefCell<Option<Rendered>>,
+    /// Dan koji je zadnji put prikazan — uređivač pripada danu u kojem je otvoren.
+    shown_day_key: RefCell<Option<String>>,
 }
 
 impl SummaryWindow {
-    pub fn new(app: &Rc<App>, day: DateTime<Local>) -> Rc<Self> {
+    pub fn new(app: &Rc<App>) -> Rc<Self> {
         let window = Window::builder()
             .application(&app.gtk)
             .title("Pregled dana")
@@ -66,16 +69,25 @@ impl SummaryWindow {
 
         // MARK: Zaglavlje — navigacija po danima
         let header = ui::vbox(10);
-        let nav = ui::hbox(8);
+        // CenterBox drži naslov centriran i kad se pojavi gumb "Danas".
+        let nav = CenterBox::new();
         let title = ui::label("", &["big-title"]);
         title.set_halign(Align::Center);
-        title.set_hexpand(true);
         title.set_xalign(0.5);
         let prev_button = day_button("‹", "Prethodni dan");
         let next_button = day_button("›", "Sljedeći dan");
-        nav.append(&prev_button);
-        nav.append(&title);
-        nav.append(&next_button);
+        // Vidljiv samo na prošlom danu — jednim klikom natrag na danas.
+        let today_button = Button::with_label("Danas");
+        today_button.add_css_class("nav");
+        today_button.add_css_class("nav-text");
+        today_button.set_tooltip_text(Some("Natrag na današnji dan"));
+        today_button.set_visible(false);
+        let nav_end = ui::hbox(4);
+        nav_end.append(&today_button);
+        nav_end.append(&next_button);
+        nav.set_start_widget(Some(&prev_button));
+        nav.set_center_widget(Some(&title));
+        nav.set_end_widget(Some(&nav_end));
         header.append(&nav);
 
         let badges = ui::hbox(16);
@@ -125,7 +137,6 @@ impl SummaryWindow {
         let summary = Rc::new(SummaryWindow {
             window: window.clone(),
             app: app.clone(),
-            date: RefCell::new(day),
             mode: RefCell::new(Mode::Grouped),
             title,
             work_badge,
@@ -134,9 +145,11 @@ impl SummaryWindow {
             merge_check: merge_check.clone(),
             content,
             next_button: next_button.clone(),
+            today_button: today_button.clone(),
             chrono_toggle: chrono_toggle.clone(),
             editor: RefCell::new(None),
             rendered: RefCell::new(None),
+            shown_day_key: RefCell::new(None),
         });
 
         // MARK: Podnožje
@@ -190,6 +203,29 @@ impl SummaryWindow {
         }
         {
             let me = Rc::downgrade(&summary);
+            today_button.connect_clicked(move |_| {
+                if let Some(me) = me.upgrade() {
+                    me.close_editor(false);
+                    me.app.summary_day.borrow_mut().show(Local::now(), Local::now());
+                    me.refresh();
+                }
+            });
+        }
+        // Odlazak s prozora (zatvaranje, drugi prozor) pamti se za `SummaryDay::reopen`.
+        {
+            let app = Rc::downgrade(app);
+            window.connect_is_active_notify(move |w| {
+                let Some(app) = app.upgrade() else { return };
+                let mut day = app.summary_day.borrow_mut();
+                if w.is_active() {
+                    day.entered();
+                } else {
+                    day.left(Local::now());
+                }
+            });
+        }
+        {
+            let me = Rc::downgrade(&summary);
             grouped_toggle.connect_toggled(move |b| {
                 let Some(me) = me.upgrade() else { return };
                 if b.is_active() {
@@ -234,8 +270,13 @@ impl SummaryWindow {
         summary
     }
 
+    /// Dan iz `App::summary_day` — bez izabranog dana danas, pa preko ponoći prijeđe sam.
+    fn date(&self) -> DateTime<Local> {
+        self.app.summary_day.borrow().date(Local::now())
+    }
+
     fn day_key(&self) -> String {
-        Store::day_key(*self.date.borrow())
+        Store::day_key(self.date())
     }
 
     /// Današnji dan čitamo iz enginea (uživo), starije s diska.
@@ -249,20 +290,11 @@ impl SummaryWindow {
         }
     }
 
-    /// Skok na dan — uređivač pripada danu u kojem je otvoren.
-    pub fn show_day(self: &Rc<Self>, day: DateTime<Local>) {
-        if Store::day_key(day) != self.day_key() {
-            self.close_editor(false);
-        }
-        *self.date.borrow_mut() = day;
-        self.refresh();
-    }
-
     fn shift_day(self: &Rc<Self>, days: i64) {
         self.close_editor(false);
         // Po kalendarskom datumu, u podne — ±24 h preko prelaska na ljetno/zimsko vrijeme
         // (dan od 23/25 h) iz ponoći preskoči ili ponovi dan.
-        let current = *self.date.borrow();
+        let current = self.date();
         let Some(new) = current
             .date_naive()
             .checked_add_signed(Duration::days(days))
@@ -270,12 +302,19 @@ impl SummaryWindow {
         else {
             return;
         };
-        *self.date.borrow_mut() = new;
+        self.app.summary_day.borrow_mut().show(new, Local::now());
         self.refresh();
     }
 
     pub fn refresh(self: &Rc<Self>) {
-        let date = *self.date.borrow();
+        // Dan se promijenio izvana (kraj dana, ponovno otvaranje, ponoć) — uređivač pripada
+        // danu u kojem je otvoren.
+        let day_key = self.day_key();
+        let shown_key = self.shown_day_key.replace(Some(day_key.clone()));
+        if shown_key.is_some_and(|key| key != day_key) {
+            self.close_editor(false);
+        }
+        let date = self.date();
         let entries = self.entries();
         let mode = *self.mode.borrow();
 
@@ -286,6 +325,8 @@ impl SummaryWindow {
         // Naprijed se ne ide dalje od danas.
         self.next_button
             .set_sensitive(date.date_naive() < Local::now().date_naive());
+        self.today_button
+            .set_visible(self.app.summary_day.borrow().pinned.is_some());
 
         let merge = self.app.engine.borrow().settings.merge_adjacent_entries;
         if self.merge_check.is_active() != merge {
@@ -295,7 +336,7 @@ impl SummaryWindow {
         if self.editor.borrow().is_some() {
             return;
         }
-        let rendered = Rendered { day_key: self.day_key(), mode, merging: merge, entries };
+        let rendered = Rendered { day_key, mode, merging: merge, entries };
         if self.rendered.borrow().as_ref() == Some(&rendered) {
             return;
         }
@@ -461,7 +502,7 @@ impl SummaryWindow {
             let Some(me) = me.upgrade() else { return };
             let range = Summarize::suggested_range(
                 &me.entries(),
-                *me.date.borrow(),
+                me.date(),
                 &me.app.engine.borrow().settings,
                 Local::now(),
             );
@@ -529,7 +570,7 @@ impl SummaryWindow {
         let editor = EntryEditor::new(
             target,
             range,
-            *self.date.borrow(),
+            self.date(),
             entries.clone(),
             history,
             save,
@@ -560,7 +601,7 @@ impl SummaryWindow {
     }
 
     fn copy(&self) {
-        let text = Summarize::clipboard_text(*self.date.borrow(), &self.entries());
+        let text = Summarize::clipboard_text(self.date(), &self.entries());
         self.window.clipboard().set_text(&text);
     }
 
@@ -610,4 +651,46 @@ pub fn open_data_folder() {
     // `gio::File` escapea putanju (razmak, dijakritici) — ručni `file://{}` bi bio neispravan URI.
     let uri = gtk4::gio::File::for_path(Store::directory()).uri();
     let _ = gtk4::gio::AppInfo::launch_default_for_uri(&uri, None::<&gtk4::gio::AppLaunchContext>);
+}
+
+// MARK: - Dan pregleda
+
+/// Koji dan pokazuje "Pregled dana". Bez izabranog dana prati današnji (i preko ponoći).
+/// Prošli dan na koji je korisnik sam otišao ostaje dok se prozoru vraća unutar `KEEP_FOR` —
+/// duže od toga vjerojatno više ne čita taj dan, pa ga ručno otvaranje vrati na danas.
+#[derive(Default)]
+pub struct SummaryDay {
+    /// Prošli dan koji je korisnik izabrao (None = danas).
+    pub pinned: Option<DateTime<Local>>,
+    /// Kad je prozor zadnji put zatvoren ili izgubio fokus (None = u fokusu, ili nije bio
+    /// otvoren).
+    left_at: Option<DateTime<Local>>,
+}
+
+impl SummaryDay {
+    const KEEP_FOR: Duration = Duration::minutes(10);
+
+    pub fn date(&self, today: DateTime<Local>) -> DateTime<Local> {
+        self.pinned.unwrap_or(today)
+    }
+
+    /// Strelice, gumb "Danas" i kraj dana — današnji dan znači "prati danas".
+    pub fn show(&mut self, day: DateTime<Local>, today: DateTime<Local>) {
+        self.pinned = (day.date_naive() != today.date_naive()).then_some(day);
+    }
+
+    /// Ručno otvaranje (traka, drugo pokretanje) — i kad je prozor otvoren u pozadini.
+    pub fn reopen(&mut self, now: DateTime<Local>) {
+        if self.left_at.is_some_and(|left| now - left > Self::KEEP_FOR) {
+            self.pinned = None;
+        }
+    }
+
+    pub fn left(&mut self, now: DateTime<Local>) {
+        self.left_at = Some(now);
+    }
+
+    pub fn entered(&mut self) {
+        self.left_at = None;
+    }
 }

@@ -81,9 +81,9 @@ final class TrackerEngine: ObservableObject {
 
     /// Postavlja se iz view sloja — otvara prozor "Pregled dana".
     var openSummary: () -> Void = {}
-    /// Dan na koji engine otvara "Pregled dana" (kraj dana) — nakon zadnjeg prompta koji je
-    /// prenoćio to je jučer, ne današnji prazan dan. `SummaryView` ga preuzme i vrati na nil.
-    @Published var summaryDayRequest: Date?
+    /// Koji dan pokazuje "Pregled dana" — živi ovdje, a ne u prozoru, jer mora preživjeti
+    /// zatvaranje prozora (prošli dan ostaje ako se korisnik brzo vrati).
+    @Published var summaryDay = SummaryDay()
 
     var interval: TimeInterval { TimeInterval(settings.intervalMinutes * 60) }
     var isPromptVisible: Bool { prompt.isVisible }
@@ -270,7 +270,8 @@ final class TrackerEngine: ObservableObject {
         awaitingReturnSince = nil
         persistDay()
         persistSession()
-        summaryDayRequest = Fmt.dayKey.date(from: currentDayKey) ?? Date()
+        // Nakon zadnjeg prompta koji je prenoćio to je jučer, ne današnji prazan dan.
+        summaryDay.show(Fmt.dayKey.date(from: currentDayKey) ?? Date())
         openSummary()
     }
 

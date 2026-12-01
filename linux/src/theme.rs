@@ -296,6 +296,8 @@ button.nav {{
 }}
 button.nav:hover {{ background: alpha({yellow}, 0.12); }}
 button.nav:disabled {{ color: alpha({yellow}, 0.3); background: transparent; }}
+/* Danas u zaglavlju pregleda — tekst umjesto strelice. */
+button.nav-text {{ font-size: 12px; padding: 0 10px; }}
 
 /* Kronološki pregled: cijeli red je gumb koji otvara uređivač. */
 button.row {{
