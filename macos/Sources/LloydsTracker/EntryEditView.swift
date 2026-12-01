@@ -69,11 +69,9 @@ struct EntryEditor: View {
         return (s, e)
     }
 
-    /// Unos ne smije završiti u budućnosti — sljedeći prompt bi inače pitao za vrijeme
-    /// koje je već "pokriveno" (i jedno od toga bi se izgubilo).
-    private var endsInFuture: Bool { (range?.end ?? .distantPast) > Date() }
-
-    private var isValid: Bool { !trimmed.isEmpty && range != nil && !endsInFuture }
+    /// Unos smije sezati i u budućnost (upisan unaprijed) — engine to vrijeme ne pita u
+    /// promptu kad sat do njega dođe (`TrackerEngine.absorbManualEntries`).
+    private var isValid: Bool { !trimmed.isEmpty && range != nil }
 
     private var timesChanged: Bool {
         guard let row = draft.row else { return true }
@@ -90,7 +88,6 @@ struct EntryEditor: View {
     private var notice: (text: String, warn: Bool)? {
         if startDate == nil || endDate == nil { return ("Vrijeme upiši kao 9:30 ili 0930.", true) }
         if range == nil { return ("Kraj mora biti nakon početka.", true) }
-        if endsInFuture { return ("Kraj ne može biti u budućnosti (sad je \(Fmt.hhmm(Date()))).", true) }
         var parts: [String] = []
         if let row = draft.row, row.isMerged, timesChanged {
             parts.append("Promjena vremena stapa \(Fmt.blocks(row.ids.count)) u jedan unos.")

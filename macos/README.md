@@ -100,7 +100,9 @@ isprekidani red `+ 10:15–10:45 nezabilježeno · 30m` — klik ga popuni novim
 početka radnog dana) u trajanju jednog intervala. Ako se novi ili ispravljeni unos preklapa
 s drugima, **on ima prednost**: preklopljeni dio ostalih unosa se odreže (ili ih razdvoji
 ili makne) — uređivač prije spremanja javi s koliko se unosa preklapa.
-Unos ne može završiti u budućnosti (danas prijedlog ide najkasnije do sada). Ručni unos ima
+Unos smije sezati i u budućnost — sate koje znaš unaprijed možeš upisati odmah, a prompt to
+vrijeme ne pita kad sat do njega dođe (danas prijedlog ide najkasnije do sada, osim ako
+zadnji unos već završava kasnije — tad se nastavlja na njega). Ručni unos ima
 prednost i pred promptom: vrijeme koje si danas već upisao rukom sljedeći prompt više ne pita,
 a ako je prompt bio otvoren od prije, odgovor (kao i pauza ili odsutnost) popuni samo ono što
 je ostalo nepokriveno — ništa se ne broji dvaput.

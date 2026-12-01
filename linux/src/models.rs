@@ -443,7 +443,8 @@ impl Summarize {
 
     /// Prijedlog raspona za "Dodaj unos": od kraja zadnjeg unosa (ili početka radnog dana
     /// ako ih nema) u trajanju jednog intervala, unutar istog dana. Danas najkasnije do
-    /// sada — unos ne smije završiti u budućnosti (vidi `entry_edit.rs`).
+    /// sada (popunjavanje do sad je najčešće) — osim kad zadnji unos već seže u budućnost
+    /// (upisan unaprijed), tad se prijedlog nastavlja na njega.
     pub fn suggested_range(
         entries: &[Entry],
         day: DateTime<Local>,
@@ -452,16 +453,16 @@ impl Summarize {
     ) -> (DateTime<Local>, DateTime<Local>) {
         let day_start = Fmt::at(day, 0, 0);
         let mut day_end = Fmt::at(day, 23, 59);
+        let last_end = entries.iter().map(|e| e.end).max();
         if now.date_naive() == day.date_naive() {
-            day_end = day_end.min(Fmt::at(now, now.hour(), now.minute()));
+            let cutoff = Fmt::at(now, now.hour(), now.minute());
+            if !last_end.is_some_and(|end| end >= cutoff) {
+                day_end = day_end.min(cutoff);
+            }
         }
         let interval = chrono::Duration::minutes(settings.interval_minutes);
         let workday = Fmt::at(day, settings.workday_start_hour, settings.workday_start_minute);
-        let last = entries
-            .iter()
-            .map(|e| e.end)
-            .max()
-            .unwrap_or_else(|| workday.min(day_end - interval));
+        let last = last_end.unwrap_or_else(|| workday.min(day_end - interval));
         let start = day_start.max(last.min(day_end - chrono::Duration::minutes(1)));
         let end = (start + interval).min(day_end);
         (start, end)
@@ -661,7 +662,7 @@ mod tests {
     }
 
     #[test]
-    fn suggested_range_stays_in_the_past() {
+    fn suggested_range_fills_up_to_now() {
         let settings = AppSettings {
             interval_minutes: 15,
             workday_start_hour: 9,
@@ -678,6 +679,9 @@ mod tests {
         assert_eq!(Summarize::suggested_range(&entries, at(0, 0), &settings, now), (at(10, 50), at(10, 58)));
         let early = at(8, 0) + chrono::Duration::seconds(40);
         assert_eq!(Summarize::suggested_range(&[], at(0, 0), &settings, early), (at(7, 45), at(8, 0)));
+        // Unos upisan unaprijed: prijedlog se nastavlja na njega, i u budućnosti.
+        let ahead = vec![Entry::new(at(10, 10), at(14, 0), "A", EntryKind::Work)];
+        assert_eq!(Summarize::suggested_range(&ahead, at(0, 0), &settings, now), (at(14, 0), at(14, 15)));
     }
 
     #[test]

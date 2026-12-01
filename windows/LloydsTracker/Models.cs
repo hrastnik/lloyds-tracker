@@ -317,17 +317,22 @@ internal static class Summarize
 
     /// <summary>Suggested range for "Dodaj unos": from the end of the last entry (or the
     /// workday start if there are none), one interval long, within the same day. Today no later
-    /// than now — an entry can't end in the future (see <c>EntryEditForm</c>).</summary>
+    /// than now (filling up to now is the common case) — unless the last entry already reaches into
+    /// the future (entered in advance); then the suggestion continues from it.</summary>
     public static (DateTime Start, DateTime End) SuggestedRange(IEnumerable<Entry> entries, DateTime day, AppSettings settings, DateTime? now = null)
     {
         var current = now ?? DateTime.Now;
         var dayStart = day.Date;
         var dayEnd = dayStart.AddDays(1).AddMinutes(-1);
-        if (current.Date == dayStart)
-            dayEnd = Min(dayEnd, current.Date.AddHours(current.Hour).AddMinutes(current.Minute));
-        var workday = Fmt.At(day, settings.WorkdayStartHour, settings.WorkdayStartMinute);
         var list = entries.ToList();
-        var baseTime = list.Count > 0 ? list.Max(e => e.End) : Min(workday, dayEnd.AddMinutes(-settings.IntervalMinutes));
+        DateTime? last = list.Count > 0 ? list.Max(e => e.End) : null;
+        if (current.Date == dayStart)
+        {
+            var cutoff = current.Date.AddHours(current.Hour).AddMinutes(current.Minute);
+            if ((last ?? DateTime.MinValue) < cutoff) dayEnd = Min(dayEnd, cutoff);
+        }
+        var workday = Fmt.At(day, settings.WorkdayStartHour, settings.WorkdayStartMinute);
+        var baseTime = last ?? Min(workday, dayEnd.AddMinutes(-settings.IntervalMinutes));
         var start = Max(dayStart, Min(baseTime, dayEnd.AddMinutes(-1)));
         var end = Min(start.AddMinutes(settings.IntervalMinutes), dayEnd);
         return (start, end);

@@ -170,7 +170,8 @@ public sealed class TrackerEngine : IDisposable
         var coverFrom = backfill ?? GridFloor(now, Interval);
         if (Entries.Count > 0)
         {
-            var latestEnd = Entries.Max(e => e.End);
+            // An entry entered in advance (ending after now) doesn't count — the first prompt covers it.
+            var latestEnd = Entries.Select(e => e.End).Where(end => end <= now).DefaultIfEmpty(DateTime.MinValue).Max();
             if (latestEnd > coverFrom)
                 coverFrom = backfill == null ? Max(GridFloor(now, 300), latestEnd) : latestEnd;
         }
@@ -200,6 +201,7 @@ public sealed class TrackerEngine : IDisposable
     private void PromptPastBlocks(DateTime now, string note)
     {
         var blockStart = GridFloor(now, Interval);
+        AbsorbManualEntries(blockStart);
         if ((blockStart - _lastCovered).TotalSeconds <= 60) return;
         _activePromptEnd = blockStart;
         Show(new PromptRequest { Start = _lastCovered, End = blockStart, Note = note, AllowSnooze = false });
@@ -230,6 +232,7 @@ public sealed class TrackerEngine : IDisposable
         _prompt.Close();
         _activePromptEnd = null;
         SettlePendingReturn();
+        AbsorbManualEntries(endTime);
 
         var periodStart = _lastCovered;
         var periodEnd = endTime;
@@ -631,7 +634,7 @@ public sealed class TrackerEngine : IDisposable
         if (WorkdayStart(now) is not DateTime workday) return null;
         var start = workday;
         if (CurrentDayKey == Store.DayKey(now) && Entries.Count > 0)
-            start = Max(start, Entries.Max(e => e.End));
+            start = Max(start, Entries.Select(e => e.End).Where(end => end <= now).DefaultIfEmpty(start).Max());
         return start < GridFloor(now, Interval) ? start : null;
     }
 
@@ -1040,6 +1043,7 @@ public sealed class TrackerEngine : IDisposable
             // answering — entries stay exactly on the 5-min grid and late answers spill
             // into the next period.
             var end = NextPromptAt ?? now;
+            AbsorbManualEntries(end);
             // A manual entry covered (almost) the whole period — nothing to ask; the rest goes
             // into the next boundary's period.
             if ((end - _lastCovered).TotalSeconds < 60 && _carriedSpans.Count == 0)
@@ -1195,12 +1199,14 @@ public sealed class TrackerEngine : IDisposable
     }
 
     /// <summary>After a manual entry/correction in today's day: time that is now covered isn't asked
-    /// about again. <c>_lastCovered</c> skips over entries that continue from it (at most up to now),
-    /// and carried skipped periods are trimmed by the filled part.</summary>
-    private void AbsorbManualEntries()
+    /// about again. <c>_lastCovered</c> skips over entries that continue from it (at most up to
+    /// <paramref name="upTo"/>, default now), and carried skipped periods are trimmed by the filled
+    /// part. An entry may reach into the future (entered in advance) — so this also runs before every
+    /// prompt and the end of day, once the clock reaches time that is already entered.</summary>
+    private void AbsorbManualEntries(DateTime? upTo = null)
     {
         if (!IsTracking) return;
-        var now = DateTime.Now;
+        var now = upTo ?? DateTime.Now;
         bool advanced = true;
         while (advanced)
         {

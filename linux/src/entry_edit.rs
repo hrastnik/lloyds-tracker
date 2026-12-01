@@ -305,14 +305,10 @@ impl EntryEditor {
         self.text.text().trim().to_string()
     }
 
-    /// Unos ne smije završiti u budućnosti — sljedeći prompt bi inače pitao za vrijeme koje
-    /// je već "pokriveno" (i jedno od toga bi se izgubilo).
-    fn ends_in_future(&self) -> bool {
-        self.range().is_some_and(|(_, end)| end > Local::now())
-    }
-
+    /// Unos smije sezati i u budućnost (upisan unaprijed) — engine to vrijeme ne pita u
+    /// promptu kad sat do njega dođe (`TrackerEngine::absorb_manual_entries`).
     fn is_valid(&self) -> bool {
-        !self.trimmed().is_empty() && self.range().is_some() && !self.ends_in_future()
+        !self.trimmed().is_empty() && self.range().is_some()
     }
 
     fn times_changed(&self) -> bool {
@@ -354,8 +350,6 @@ impl EntryEditor {
             ("Vrijeme upiši kao 9:30 ili 0930.".to_string(), true)
         } else if !ok {
             ("Kraj mora biti nakon početka.".to_string(), true)
-        } else if self.ends_in_future() {
-            (format!("Kraj ne može biti u budućnosti (sad je {}).", Fmt::hhmm(Local::now())), true)
         } else {
             let mut parts = Vec::new();
             if let Some(row) = self.target.row() {

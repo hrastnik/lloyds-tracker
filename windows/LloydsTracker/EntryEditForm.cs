@@ -290,10 +290,9 @@ internal sealed class EntryEditor : Control
     private DateTime? StartDate => Dates.Start;
     private DateTime? EndDate => Dates.End;
     private bool RangeOk => StartDate is DateTime s && EndDate is DateTime e && e > s;
-    /// <summary>Unos ne smije završiti u budućnosti — sljedeći prompt bi inače pitao za vrijeme
-    /// koje je već "pokriveno" (i jedno od toga bi se izgubilo).</summary>
-    private bool EndsInFuture => RangeOk && EndDate!.Value > DateTime.Now;
-    private bool IsValid => _draft.Text.Trim().Length > 0 && RangeOk && !EndsInFuture;
+    /// <summary>Unos smije sezati i u budućnost (upisan unaprijed) — engine to vrijeme ne pita u
+    /// promptu kad sat do njega dođe (<c>TrackerEngine.AbsorbManualEntries</c>).</summary>
+    private bool IsValid => _draft.Text.Trim().Length > 0 && RangeOk;
 
     private bool TimesChanged
         => _draft.Row is not ChronoRow row || StartDate is not DateTime s || EndDate is not DateTime e
@@ -326,11 +325,6 @@ internal sealed class EntryEditor : Control
         else if (!RangeOk)
         {
             _notice.Text = "Kraj mora biti nakon početka.";
-            _notice.ForeColor = Palette.Orange;
-        }
-        else if (EndsInFuture)
-        {
-            _notice.Text = $"Kraj ne može biti u budućnosti (sad je {Fmt.Hhmm(DateTime.Now)}).";
             _notice.ForeColor = Palette.Orange;
         }
         else

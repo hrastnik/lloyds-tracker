@@ -254,17 +254,20 @@ enum Summarize {
 
     /// Prijedlog raspona za "Dodaj unos": od kraja zadnjeg unosa (ili početka radnog
     /// dana ako ih nema) u trajanju jednog intervala, unutar istog dana. Danas najkasnije
-    /// do sada — unos ne smije završiti u budućnosti (vidi `EntryEditor`).
+    /// do sada (popunjavanje do sad je najčešće) — osim kad zadnji unos već seže u
+    /// budućnost (upisan unaprijed), tad se prijedlog nastavlja na njega.
     static func suggestedRange(_ entries: [Entry], day: Date, settings: AppSettings, now: Date = Date()) -> (start: Date, end: Date) {
         let cal = Calendar.current
         let dayStart = cal.startOfDay(for: day)
         var dayEnd = Fmt.at(day, hour: 23, minute: 59)
+        let last = entries.map(\.end).max()
         if cal.isDate(now, inSameDayAs: day) {
-            dayEnd = min(dayEnd, cal.dateInterval(of: .minute, for: now)?.start ?? now)
+            let cutoff = cal.dateInterval(of: .minute, for: now)?.start ?? now
+            if (last ?? .distantPast) < cutoff { dayEnd = min(dayEnd, cutoff) }
         }
         let interval = TimeInterval(settings.intervalMinutes * 60)
         let workday = Fmt.at(day, hour: settings.workdayStartHour, minute: settings.workdayStartMinute)
-        let base = entries.map(\.end).max() ?? min(workday, dayEnd.addingTimeInterval(-interval))
+        let base = last ?? min(workday, dayEnd.addingTimeInterval(-interval))
         let start = max(dayStart, min(base, dayEnd.addingTimeInterval(-60)))
         let end = min(start.addingTimeInterval(interval), dayEnd)
         return (start, end)

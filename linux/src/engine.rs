@@ -275,7 +275,8 @@ impl TrackerEngine {
         // nadoknade da se popuni ostatak jutra, inače od početka trenutnog 5-min bloka
         // (da ne nastane dupli zapis).
         let mut cover_from = backfill.unwrap_or_else(|| grid_floor(now, self.interval_seconds()));
-        if let Some(latest_end) = self.entries.iter().map(|e| e.end).max() {
+        // Unos upisan unaprijed (kraj iza sada) se ne računa — njega pokrije prvi prompt.
+        if let Some(latest_end) = self.entries.iter().map(|e| e.end).filter(|end| *end <= now).max() {
             if latest_end > cover_from {
                 cover_from = match backfill {
                     None => grid_floor(now, 300).max(latest_end),
@@ -308,6 +309,7 @@ impl TrackerEngine {
     /// sljedeći prompt — ako ovaj dočeka njegovu granicu, period mu se samo produži.
     fn prompt_past_blocks(&mut self, now: DateTime<Local>, note: String) {
         let block_start = grid_floor(now, self.interval_seconds());
+        self.absorb_manual_entries(block_start);
         if (block_start - self.last_covered).num_seconds() <= 60 {
             return;
         }
@@ -348,6 +350,7 @@ impl TrackerEngine {
         self.close_prompt();
         self.active_prompt_end = None;
         self.settle_pending_return();
+        self.absorb_manual_entries(end_time);
 
         let period_start = self.last_covered;
         let mut period_end = end_time;
@@ -555,7 +558,7 @@ impl TrackerEngine {
             apply(&mut day);
             self.entries = day;
             Store::save_day(&self.current_day_key, &self.entries);
-            self.absorb_manual_entries();
+            self.absorb_manual_entries(Local::now());
         } else {
             let mut day = Store::load_day(day_key);
             apply(&mut day);
@@ -594,7 +597,7 @@ impl TrackerEngine {
             apply(&mut day);
             self.entries = day;
             Store::save_day(&self.current_day_key, &self.entries);
-            self.absorb_manual_entries();
+            self.absorb_manual_entries(Local::now());
         } else {
             let mut day = Store::load_day(day_key);
             apply(&mut day);
@@ -766,7 +769,7 @@ impl TrackerEngine {
         }
         let workday = self.workday_start(now)?;
         let recorded = (self.current_day_key == Store::day_key(now))
-            .then(|| self.entries.iter().map(|e| e.end).max())
+            .then(|| self.entries.iter().map(|e| e.end).filter(|end| *end <= now).max())
             .flatten();
         let start = recorded.map_or(workday, |end| workday.max(end));
         (start < grid_floor(now, self.interval_seconds())).then_some(start)
@@ -1208,6 +1211,7 @@ impl TrackerEngine {
             // tako su unosi uvijek točno na 5-min mreži, a kašnjenje odgovora se
             // prelijeva u sljedeći period.
             let end = self.next_prompt_at.unwrap_or(now);
+            self.absorb_manual_entries(end);
             // Ručni unos je pokrio (skoro) cijeli period — nema se što pitati, ostatak ide
             // u period sljedeće granice.
             if (end - self.last_covered).num_seconds() < 60 && self.carried_spans.is_empty() {
@@ -1370,12 +1374,14 @@ impl TrackerEngine {
 
     /// Nakon ručnog unosa/ispravka u današnjem danu: vrijeme koje je sad pokriveno ne
     /// pita se ponovno. `last_covered` preskoči unose koji se nastavljaju na njega (najviše
-    /// do sada), a preneseni preskočeni periodi se skrate za popunjeni dio.
-    fn absorb_manual_entries(&mut self) {
+    /// do `limit`), a preneseni preskočeni periodi se skrate za popunjeni dio. Unos može
+    /// sezati i u budućnost (upisan unaprijed) — zato se zove i prije svakog prompta i kraja
+    /// dana, kad sat dođe do vremena koje je već upisano.
+    fn absorb_manual_entries(&mut self, limit: DateTime<Local>) {
         if !self.is_tracking {
             return;
         }
-        let now = Local::now();
+        let now = limit;
         let mut advanced = true;
         while advanced {
             advanced = false;

@@ -163,7 +163,8 @@ final class TrackerEngine: ObservableObject {
         // nadoknade da se popuni ostatak jutra, inače od početka trenutnog 5-min bloka
         // (da ne nastane dupli zapis).
         var coverFrom = backfill ?? Self.gridFloor(now, step: interval)
-        if let latestEnd = entries.map(\.end).max(), latestEnd > coverFrom {
+        // Unos upisan unaprijed (kraj iza sada) se ne računa — njega pokrije prvi prompt.
+        if let latestEnd = entries.map(\.end).filter({ $0 <= now }).max(), latestEnd > coverFrom {
             coverFrom = backfill == nil ? max(Self.gridFloor(now, step: 300), latestEnd) : latestEnd
         }
         lastCovered = min(coverFrom, now)
@@ -190,6 +191,7 @@ final class TrackerEngine: ObservableObject {
     /// sljedeći prompt — ako ovaj dočeka njegovu granicu, period mu se samo produži.
     private func promptPastBlocks(now: Date, note: String) {
         let blockStart = Self.gridFloor(now, step: interval)
+        absorbManualEntries(upTo: blockStart)
         guard blockStart.timeIntervalSince(lastCovered) > 60 else { return }
         activePromptEnd = blockStart
         show(PromptRequest(start: lastCovered, end: blockStart, note: note, allowSnooze: false))
@@ -220,6 +222,7 @@ final class TrackerEngine: ObservableObject {
         prompt.close()
         activePromptEnd = nil
         settlePendingReturn()
+        absorbManualEntries(upTo: endTime)
 
         let periodStart = lastCovered
         var periodEnd = endTime
@@ -601,7 +604,7 @@ final class TrackerEngine: ObservableObject {
     /// zadnjeg unosa.
     private func backfillStart(now: Date) -> Date? {
         guard settings.workdayStartBackfillEnabled, let workday = workdayStart(on: now) else { return nil }
-        let recorded = currentDayKey == Store.dayKey(now) ? entries.map(\.end).max() : nil
+        let recorded = currentDayKey == Store.dayKey(now) ? entries.map(\.end).filter({ $0 <= now }).max() : nil
         let start = max(workday, recorded ?? workday)
         return start < Self.gridFloor(now, step: interval) ? start : nil
     }
@@ -936,6 +939,7 @@ final class TrackerEngine: ObservableObject {
             // tako su unosi uvijek točno na 5-min mreži, a kašnjenje odgovora se
             // prelijeva u sljedeći period.
             let end = nextPromptAt ?? now
+            absorbManualEntries(upTo: end)
             // Ručni unos je pokrio (skoro) cijeli period — nema se što pitati, ostatak ide
             // u period sljedeće granice.
             if end.timeIntervalSince(lastCovered) < 60, carriedSpans.isEmpty {
@@ -1074,10 +1078,12 @@ final class TrackerEngine: ObservableObject {
 
     /// Nakon ručnog unosa/ispravka u današnjem danu: vrijeme koje je sad pokriveno ne
     /// pita se ponovno. `lastCovered` preskoči unose koji se nastavljaju na njega (najviše
-    /// do sada), a preneseni preskočeni periodi se skrate za popunjeni dio.
-    private func absorbManualEntries() {
+    /// do `limit`, zadano sada), a preneseni preskočeni periodi se skrate za popunjeni dio.
+    /// Unos može sezati i u budućnost (upisan unaprijed) — zato se zove i prije svakog
+    /// prompta i kraja dana, kad sat dođe do vremena koje je već upisano.
+    private func absorbManualEntries(upTo limit: Date = Date()) {
         guard isTracking else { return }
-        let now = Date()
+        let now = limit
         var advanced = true
         while advanced {
             advanced = false
