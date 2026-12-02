@@ -172,6 +172,10 @@ pub struct AppSettings {
     pub skip_weekend_reminders: bool,
     #[serde(default = "d_true")]
     pub sound_enabled: bool,
+    /// Dan (dayKey) za koji je u podsjetniku kliknuto "Ne prikazuj danas" — tog dana ne
+    /// iskače nijedan podsjetnik na početak dana, ni nakon restarta. Prazno = nije utišan.
+    #[serde(default = "d_empty")]
+    pub start_reminder_muted_day: String,
     /// Jednom dnevno provjeri na GitHubu postoji li nova verzija (samo javlja, ne instalira).
     #[serde(default = "d_true")]
     pub update_check_enabled: bool,
@@ -210,12 +214,79 @@ impl Default for AppSettings {
             show_startup_reminder: d_true(),
             skip_weekend_reminders: d_true(),
             sound_enabled: d_true(),
+            start_reminder_muted_day: d_empty(),
             update_check_enabled: d_true(),
             update_notified_version: d_empty(),
             workday_start_backfill_enabled: d_true(),
             workday_start_enabled: d_true(),
             workday_start_hour: d_workday_hour(),
             workday_start_minute: d_workday_minute(),
+        }
+    }
+}
+
+// MARK: - Odgoda podsjetnika
+
+/// "Podsjeti za …" i "Ne prikazuj danas" u podsjetniku na početak dana.
+pub struct ReminderSnooze;
+
+impl ReminderSnooze {
+    /// Odgoda se bira u koracima od 30 min.
+    pub const STEP_SECONDS: i64 = 30 * 60;
+    /// Zadana odgoda je 1 h.
+    pub const DEFAULT_STEPS: u32 = 2;
+
+    /// Koliko koraka stane tako da podsjetnik iskoči prije `limit` (kraj radnog dana ili
+    /// ponoć) — u `limit` ili kasnije više ne bi iskočio. 0 = odgoda se ne nudi.
+    pub fn max_steps(now: DateTime<Local>, limit: DateTime<Local>) -> u32 {
+        let remaining_ms = (limit - now).num_milliseconds();
+        let step_ms = Self::STEP_SECONDS * 1000;
+        if remaining_ms <= step_ms {
+            return 0;
+        }
+        // ceil(remaining / step) - 1
+        ((remaining_ms + step_ms - 1) / step_ms - 1) as u32
+    }
+
+    /// Trajanje odgode od `steps` koraka.
+    pub fn duration(steps: u32) -> chrono::Duration {
+        chrono::Duration::seconds(Self::STEP_SECONDS * i64::from(steps))
+    }
+
+    /// "30 min", "1 h", "1,5 h", "2 h" …
+    pub fn label(steps: u32) -> String {
+        let minutes = steps * 30;
+        if minutes < 60 {
+            format!("{minutes} min")
+        } else if minutes % 60 == 0 {
+            format!("{} h", minutes / 60)
+        } else {
+            format!("{},5 h", minutes / 60)
+        }
+    }
+
+    /// Prvi idući dan u kojem se podsjetnik opet prikazuje — sutra, a uz "Preskoči vikende"
+    /// prvi idući radni dan (u petak to je ponedjeljak).
+    pub fn next_reminder_day(today: chrono::NaiveDate, skip_weekends: bool) -> chrono::NaiveDate {
+        use chrono::{Datelike, Weekday};
+        let mut day = today.succ_opt().unwrap_or(today);
+        while skip_weekends && matches!(day.weekday(), Weekday::Sat | Weekday::Sun) {
+            day = day.succ_opt().unwrap_or(day);
+        }
+        day
+    }
+
+    /// Dan u tjednu u akuzativu, za "sljedeći put u ponedjeljak".
+    pub fn weekday_accusative(day: chrono::Weekday) -> &'static str {
+        use chrono::Weekday;
+        match day {
+            Weekday::Mon => "ponedjeljak",
+            Weekday::Tue => "utorak",
+            Weekday::Wed => "srijedu",
+            Weekday::Thu => "četvrtak",
+            Weekday::Fri => "petak",
+            Weekday::Sat => "subotu",
+            Weekday::Sun => "nedjelju",
         }
     }
 }
@@ -600,6 +671,53 @@ mod tests {
 
     fn at(h: u32, m: u32) -> DateTime<Local> {
         Fmt::at(Local::now(), h, m)
+    }
+
+    #[test]
+    fn snooze_steps_stop_before_the_limit() {
+        let now = at(10, 0);
+        let mins = |m: i64| now + chrono::Duration::minutes(m);
+        // U granici podsjetnik više ne iskače (kraj radnog dana), pa ona sama ne smije u ponudu.
+        assert_eq!(ReminderSnooze::max_steps(now, mins(30)), 0);
+        assert_eq!(ReminderSnooze::max_steps(now, mins(31)), 1);
+        assert_eq!(ReminderSnooze::max_steps(now, mins(60)), 1);
+        assert_eq!(ReminderSnooze::max_steps(now, mins(61)), 2);
+        assert_eq!(ReminderSnooze::max_steps(now, mins(7 * 60)), 13);
+        assert_eq!(ReminderSnooze::max_steps(now, mins(-5)), 0);
+        // Sekunde: 10:00:40 uz kraj u 11:00 — 1 h bi pala u 11:00:40, pa stane samo 30 min.
+        let late = now + chrono::Duration::seconds(40);
+        assert_eq!(ReminderSnooze::max_steps(late, mins(60)), 1);
+    }
+
+    #[test]
+    fn snooze_labels() {
+        assert_eq!(ReminderSnooze::label(1), "30 min");
+        assert_eq!(ReminderSnooze::label(2), "1 h");
+        assert_eq!(ReminderSnooze::label(3), "1,5 h");
+        assert_eq!(ReminderSnooze::label(8), "4 h");
+        assert_eq!(ReminderSnooze::duration(3), chrono::Duration::minutes(90));
+    }
+
+    #[test]
+    fn next_reminder_day_skips_weekend() {
+        use chrono::{NaiveDate, Weekday};
+        let date = |d: u32| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+        // 3.12.2026. je četvrtak, 4. petak, 5. subota, 6. nedjelja, 7. ponedjeljak.
+        assert_eq!(ReminderSnooze::next_reminder_day(date(3), true), date(4));
+        assert_eq!(ReminderSnooze::next_reminder_day(date(4), true), date(7));
+        assert_eq!(ReminderSnooze::next_reminder_day(date(5), true), date(7));
+        assert_eq!(ReminderSnooze::next_reminder_day(date(4), false), date(5));
+        assert_eq!(ReminderSnooze::weekday_accusative(Weekday::Mon), "ponedjeljak");
+        assert_eq!(ReminderSnooze::weekday_accusative(Weekday::Wed), "srijedu");
+    }
+
+    #[test]
+    fn settings_without_muted_day_still_load() {
+        let settings: AppSettings = serde_json::from_str(r#"{"intervalMinutes": 30}"#).unwrap();
+        assert_eq!(settings.start_reminder_muted_day, "");
+        assert_eq!(settings.interval_minutes, 30);
+        let json = serde_json::to_string(&AppSettings::default()).unwrap();
+        assert!(json.contains(r#""startReminderMutedDay":"""#));
     }
 
     #[test]

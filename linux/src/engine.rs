@@ -4,8 +4,8 @@ use uuid::Uuid;
 use crate::autostart::LaunchAtLogin;
 use crate::idle::IdleMonitor;
 use crate::models::{
-    AppSettings, ChronoRow, Entry, EntryKind, PendingPause, PromptRequest, PromptResult, PromptSpan, SavedSession,
-    PromptStyle, Summarize,
+    AppSettings, ChronoRow, Entry, EntryKind, PendingPause, PromptRequest, PromptResult, PromptSpan, ReminderSnooze,
+    SavedSession, PromptStyle, Summarize,
 };
 use crate::session::SessionMonitor;
 use crate::store::Store;
@@ -30,6 +30,11 @@ fn lock_moment(previous_tick: Option<DateTime<Local>>, now: DateTime<Local>) -> 
         _ => now,
     }
 }
+
+/// Rupa između tickova nakon koje odgođen podsjetnik računa da je korisnik bio odsutan
+/// (računalo spavalo). Namjerno veća od `LOCK_TICK_GAP_SECONDS`: kratki zastoj glavne
+/// petlje dok netko radi ne smije podsjetnik prikazati prije vremena.
+const SNOOZE_SLEEP_GAP_SECONDS: i64 = 60;
 
 /// Prva provjera nove verzije malo nakon pokretanja (da se app slegne), dalje jednom
 /// dnevno; nakon neuspjele (nema mreže) opet za sat.
@@ -142,6 +147,15 @@ pub struct TrackerEngine {
     /// je dan u međuvremenu pokrenut. Drži se u memoriji: kod restarta aplikacije ulogu
     /// ionako preuzima podsjetnik kod pokretanja.
     workday_reminder_day_key: Option<String>,
+    /// "Podsjeti za …" — do kad je podsjetnik odgođen. Drži se u memoriji: kod restarta
+    /// aplikacije ionako iskoči podsjetnik kod pokretanja (to je i povratak za računalo).
+    reminder_snoozed_until: Option<DateTime<Local>>,
+    /// Za vrijeme odgode ekran je bio zaključan ili je računalo spavalo — povratak za
+    /// računalo prikaže podsjetnik odmah, ne čeka zadano vrijeme.
+    reminder_snooze_away: bool,
+    /// Nakon buđenja se povratak prihvaća tek nakon par sekundi — zaključan ekran se zna
+    /// uhvatiti tek koji tick nakon buđenja, a podsjetnik ne smije iskočiti ispod njega.
+    reminder_return_not_before: Option<DateTime<Local>>,
     next_update_check_at: DateTime<Local>,
     update_check_in_flight: bool,
     /// Nova verzija čiji pop-up čeka da se makne prompt/podsjetnik.
@@ -206,6 +220,9 @@ impl TrackerEngine {
             auto_stop_warning_shown: false,
             last_tick_at: None,
             workday_reminder_day_key: None,
+            reminder_snoozed_until: None,
+            reminder_snooze_away: false,
+            reminder_return_not_before: None,
             next_update_check_at: now + Duration::seconds(UPDATE_FIRST_CHECK_DELAY),
             update_check_in_flight: false,
             pending_update_popup: None,
@@ -245,7 +262,11 @@ impl TrackerEngine {
     /// radnog dana šuti — javi se u zadano vrijeme (`check_workday_start`).
     pub fn show_startup_reminder_if_needed(&mut self) {
         let now = Local::now();
-        if !self.settings.show_startup_reminder || self.is_tracking || self.prompt_visible {
+        if !self.settings.show_startup_reminder
+            || self.is_tracking
+            || self.prompt_visible
+            || self.is_start_reminder_muted(now)
+        {
             return;
         }
         if self.is_skipped_weekend(now) || self.is_before_workday(now) || self.is_after_workday(now) {
@@ -265,6 +286,12 @@ impl TrackerEngine {
         self.entries = Store::load_day(&self.current_day_key);
         self.workday_reminder_day_key = Some(self.current_day_key.clone());
         self.close_reminder();
+        // Ručni Start poništava i odgodu i "Ne prikazuj danas".
+        self.clear_reminder_snooze();
+        if !self.settings.start_reminder_muted_day.is_empty() {
+            self.settings.start_reminder_muted_day.clear();
+            Store::save_settings(&self.settings);
+        }
 
         // Nadoknada vrijedi samo unutar današnjeg dana — sigurnosna ograda da početak
         // nikad ne padne u jučer (prvi prompt bi onda pitao za period od 25 h).
@@ -801,6 +828,11 @@ impl TrackerEngine {
         if !self.settings.workday_start_enabled || self.is_tracking || self.is_locked || self.prompt_visible {
             return;
         }
+        // Odgođen podsjetnik iskoči u svoje vrijeme (`check_snoozed_reminder`), a utišan dan
+        // nema podsjetnika.
+        if self.reminder_snoozed_until.is_some() || self.is_start_reminder_muted(now) {
+            return;
+        }
         if self.is_skipped_weekend(now) || self.is_after_workday(now) {
             return;
         }
@@ -879,6 +911,100 @@ impl TrackerEngine {
         });
     }
 
+    // MARK: - Odgoda podsjetnika
+
+    /// "Vrati današnji podsjetnik" u meniju — vraća današnje podsjetnike, ali ne prikazuje
+    /// pop-up odmah. Ako je aplikacija u međuvremenu restartana, današnji termin nije označen
+    /// kao odrađen, pa bi bez toga podsjetnik iskočio već na idućem ticku.
+    pub fn unmute_start_reminder(&mut self) {
+        let now = Local::now();
+        if self.workday_start(now).is_some_and(|start| now >= start) {
+            self.workday_reminder_day_key = Some(Store::day_key(now));
+        }
+        self.settings.start_reminder_muted_day.clear();
+        Store::save_settings(&self.settings);
+    }
+
+    pub fn is_start_reminder_muted_today(&self) -> bool {
+        self.is_start_reminder_muted(Local::now())
+    }
+
+    fn is_start_reminder_muted(&self, date: DateTime<Local>) -> bool {
+        self.settings.start_reminder_muted_day == Store::day_key(date)
+    }
+
+    fn clear_reminder_snooze(&mut self) {
+        self.reminder_snoozed_until = None;
+        self.reminder_snooze_away = false;
+    }
+
+    /// Odgođen podsjetnik iskoči u zadano vrijeme ili čim se korisnik vrati za računalo
+    /// (otključavanje ili buđenje nakon zaključavanja/spavanja za vrijeme odgode) — što
+    /// prije dođe. Ako je ekran tad zaključan, čeka otključavanje.
+    fn check_snoozed_reminder(&mut self, now: DateTime<Local>) {
+        let Some(until) = self.reminder_snoozed_until else { return };
+        // Odgoda vrijedi samo za dan u kojem je zadana; tracking ili isključeni podsjetnici
+        // je ukidaju.
+        if self.is_tracking
+            || self.is_start_reminder_muted(now)
+            || Store::day_key(now) != Store::day_key(until)
+            || !(self.settings.show_startup_reminder || self.settings.workday_start_enabled)
+        {
+            self.clear_reminder_snooze();
+            return;
+        }
+        let returned = self.reminder_snooze_away
+            && !self.is_locked
+            && !self.reminder_return_not_before.is_some_and(|t| now < t)
+            && IdleMonitor::idle_seconds() < 5.0;
+        if now < until && !returned {
+            return;
+        }
+        if self.is_locked || self.prompt_visible || self.reminder_visible {
+            return;
+        }
+        self.clear_reminder_snooze();
+        if self.is_skipped_weekend(now) || self.is_after_workday(now) {
+            return;
+        }
+        if self.settings.sound_enabled {
+            self.effects.push(Effect::PlaySound);
+        }
+        self.present_start_reminder(now);
+    }
+
+    /// Najkasnije vrijeme do kojeg odgoda smije sezati: kraj radnog dana (auto-stop), a bez
+    /// njega ponoć — nakon toga podsjetnik ionako više ne iskače.
+    pub fn snooze_limit(&self, now: DateTime<Local>) -> DateTime<Local> {
+        let midnight = now
+            .date_naive()
+            .succ_opt()
+            .and_then(|day| Fmt::on_date(day, 0, 0))
+            .unwrap_or(now);
+        if !self.settings.auto_stop_enabled || !self.workday_bounded() {
+            return midnight;
+        }
+        let minute = self.auto_stop_minute_of_day();
+        at_time(now, minute / 60, minute % 60).unwrap_or(midnight)
+    }
+
+    /// Tekst uz "Ne prikazuj danas": "sljedeći put sutra u 08:30" (u petak uz preskakanje
+    /// vikenda "u ponedjeljak"). Bez podsjetnika u zadano vrijeme sutrašnji iskoči kod
+    /// pokretanja, pa je bez sata.
+    pub fn next_reminder_note(&self, now: DateTime<Local>) -> String {
+        let today = now.date_naive();
+        let day = ReminderSnooze::next_reminder_day(today, self.settings.skip_weekend_reminders);
+        let when = if Some(day) == today.succ_opt() {
+            "sutra".to_string()
+        } else {
+            format!("u {}", ReminderSnooze::weekday_accusative(day.weekday()))
+        };
+        match Fmt::on_date(day, 12, 0).and_then(|noon| self.workday_start(noon)) {
+            Some(start) => format!("sljedeći put {when} u {}", Fmt::hhmm(start)),
+            None => format!("sljedeći put {when}"),
+        }
+    }
+
     // MARK: - Povratne informacije iz UI sloja
 
     /// Podsjetnik: Start od odabranog vremena (None = od sada). Ako je prozor prenoćio,
@@ -891,10 +1017,11 @@ impl TrackerEngine {
         self.start(from);
     }
 
-    /// "Kasnije" (ili zatvaranje prozora) — ako je radni dan već počeo, današnji podsjetnik
-    /// je time odrađen. Inače bi podsjetnik otvoren prije početka radnog dana (pokretanje u
-    /// 7:50, radni dan u 8:00) i odbijen nakon njega odmah iskočio opet, sa zvukom.
-    pub fn on_reminder_dismissed(&mut self) {
+    /// Podsjetnik zatvoren bez Starta — ako je radni dan već počeo, današnji podsjetnik u
+    /// zadano vrijeme je time odrađen (dalje vrijedi odgoda ili utišan dan). Inače bi
+    /// podsjetnik otvoren prije početka radnog dana (pokretanje u 7:50, radni dan u 8:00) i
+    /// zatvoren nakon njega odmah iskočio opet, sa zvukom.
+    fn start_reminder_dismissed(&mut self) {
         self.reminder_visible = false;
         self.reminder_shown_at = None;
         self.reminder_start_options.clear();
@@ -902,6 +1029,25 @@ impl TrackerEngine {
         if self.workday_start(now).is_some_and(|start| now >= start) {
             self.workday_reminder_day_key = Some(Store::day_key(now));
         }
+    }
+
+    /// "Podsjeti za …" (i Esc ili zatvaranje prozora) — podsjetnik se opet prikaže nakon
+    /// `duration`, a ranije ako se korisnik u međuvremenu vrati za računalo
+    /// (`check_snoozed_reminder`). None = odgoda se više ne nudi (kraj radnog dana je
+    /// preblizu), pa se prozor samo zatvori.
+    pub fn on_reminder_snoozed(&mut self, duration: Option<Duration>) {
+        self.start_reminder_dismissed();
+        self.clear_reminder_snooze();
+        self.reminder_snoozed_until = duration.map(|d| Local::now() + d);
+    }
+
+    /// "Ne prikazuj danas" — do kraja dana ne iskače nijedan podsjetnik na početak dana, ni
+    /// nakon restarta aplikacije. Poništava ga Start ili "Vrati današnji podsjetnik" u meniju.
+    pub fn on_reminder_muted(&mut self) {
+        self.start_reminder_dismissed();
+        self.clear_reminder_snooze();
+        self.settings.start_reminder_muted_day = Store::day_key(Local::now());
+        Store::save_settings(&self.settings);
     }
 
     pub fn on_auto_stop_warning_dismissed(&mut self) {
@@ -1096,7 +1242,17 @@ impl TrackerEngine {
             self.locked_at = Some(lock_moment(previous_tick, now));
         }
         self.is_locked = locked;
+        // Odgođen podsjetnik: zaključavanje ili spavanje (rupa između tickova — zaklopljen
+        // laptop bez zaključavanja) je odlazak od računala.
+        let slept = previous_tick.is_some_and(|t| now - t > Duration::seconds(SNOOZE_SLEEP_GAP_SECONDS));
+        if slept {
+            self.reminder_return_not_before = Some(now + Duration::seconds(5));
+        }
+        if self.reminder_snoozed_until.is_some() && (locked || slept) {
+            self.reminder_snooze_away = true;
+        }
 
+        self.check_snoozed_reminder(now);
         self.check_workday_start(now);
         self.refresh_start_reminder_options(now);
         self.check_for_update_if_due(now);

@@ -1,12 +1,13 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Duration, Local, Timelike};
 use gtk4::prelude::*;
 use gtk4::gdk::Key;
-use gtk4::glib::Propagation;
-use gtk4::{Align, Application, Button, EventControllerKey, Label, Window};
+use gtk4::glib::{self, ControlFlow, Propagation};
+use gtk4::{Align, Application, Button, EventControllerKey, Label, Orientation, Separator, Window};
 
+use crate::models::ReminderSnooze;
 use crate::theme::Fmt;
 use crate::ui;
 
@@ -26,12 +27,19 @@ impl StartupReminder {
     /// unosa — do početka trenutnog intervala, po mreži intervala) dodaje strelice ‹ › kojima
     /// se pomiče početak.
     /// `on_start` dobije odabrano vrijeme ili None za start od sada.
+    /// `snooze_limit` i `next_reminder_note` se pitaju svake minute — prozor zna stajati
+    /// satima, a kraj radnog dana i tekst ovise o trenutnom vremenu i postavkama.
+    /// `on_snooze` dobije odabranu odgodu ili None kad se odgoda više ne nudi.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         app: &Application,
         day_title: &str,
         start_options: Vec<DateTime<Local>>,
+        snooze_limit: impl Fn(DateTime<Local>) -> DateTime<Local> + 'static,
+        next_reminder_note: impl Fn(DateTime<Local>) -> String + 'static,
         on_start: impl Fn(Option<DateTime<Local>>) + 'static,
-        on_dismiss: impl Fn() + 'static,
+        on_snooze: impl Fn(Option<Duration>) + 'static,
+        on_mute_today: impl Fn() + 'static,
     ) -> Rc<Self> {
         let content = ui::vbox(16);
         content.append(&ui::brand_header(Some(day_title)));
@@ -51,9 +59,24 @@ impl StartupReminder {
         window.add_css_class("brand");
 
         let on_start = Rc::new(on_start);
-        let on_dismiss = Rc::new(on_dismiss);
+        let on_snooze = Rc::new(on_snooze);
+        let snooze_limit: Rc<dyn Fn(DateTime<Local>) -> DateTime<Local>> = Rc::new(snooze_limit);
 
-        let buttons = ui::hbox(10);
+        // Odabrana odgoda u koracima od 30 min (zadano 1 h). Ako do kraja radnog dana više ne
+        // stane, vrijedi najdulja koja stane.
+        let snooze_steps = Rc::new(Cell::new(ReminderSnooze::DEFAULT_STEPS));
+        // Odgoda s trajanjem koje se vidi u gumbu — mjereno od trenutka klika. Esc i
+        // zatvaranje prozora isto odgađaju: zatvaranje bez odluke ne smije utišati dan.
+        let snooze_choice: Rc<dyn Fn() -> Option<Duration>> = {
+            let (limit, steps) = (snooze_limit.clone(), snooze_steps.clone());
+            Rc::new(move || {
+                let now = Local::now();
+                let max = ReminderSnooze::max_steps(now, limit(now));
+                (max > 0).then(|| ReminderSnooze::duration(steps.get().min(max)))
+            })
+        };
+
+        let buttons = ui::vbox(8);
         let start_options = Rc::new(RefCell::new(start_options));
         // Indeks u `start_options`. Zadano je najraniji početak (početak radnog dana ili kraj
         // zadnjeg današnjeg unosa) — to je razlog zašto je pop-up uopće iskočio u zadano vrijeme.
@@ -117,31 +140,132 @@ impl StartupReminder {
         }
         buttons.append(&start_row);
 
-        let later_button = {
+        // Odgoda — isti oblik kao Start, ali siva: ‹ › mijenjaju trajanje za 30 min. Skriva
+        // se kad do kraja radnog dana ne stane ni 30 min.
+        let snooze_box = ui::vbox(8);
+        let snooze_row = ui::hbox(2);
+        let snooze_back = gray_step_button("‹");
+        let snooze_forward = gray_step_button("›");
+        let snooze_button = {
             let win = window.clone();
-            let cb = on_dismiss.clone();
-            ui::button("Kasnije", &["outline"], move || {
+            let (cb, choice) = (on_snooze.clone(), snooze_choice.clone());
+            ui::button("", &["snooze"], move || {
+                let duration = choice();
                 win.destroy();
-                cb();
+                cb(duration);
             })
         };
-        buttons.append(&later_button);
+        snooze_button.set_hexpand(true);
+        snooze_row.append(&snooze_back);
+        snooze_row.append(&snooze_button);
+        snooze_row.append(&snooze_forward);
+        snooze_box.append(&snooze_row);
+        let snooze_note = ui::wrapped("", &["snooze-note"], 56);
+        snooze_note.set_margin_start(2);
+        snooze_note.set_margin_end(2);
+        snooze_box.append(&snooze_note);
+        buttons.append(&snooze_box);
         content.append(&buttons);
+
+        // "Ne prikazuj danas" — utiša oba podsjetnika do kraja dana (i nakon restarta).
+        let mute_box = ui::vbox(12);
+        mute_box.append(&Separator::new(Orientation::Horizontal));
+        let mute_row = ui::hbox(6);
+        let mute_button = {
+            let win = window.clone();
+            ui::button("Ne prikazuj danas", &["link", "mute"], move || {
+                win.destroy();
+                on_mute_today();
+            })
+        };
+        mute_row.append(&mute_button);
+        mute_row.append(&ui::spacer());
+        let next_note = ui::label("", &["footnote"]);
+        next_note.set_valign(Align::Center);
+        mute_row.append(&next_note);
+        mute_box.append(&mute_row);
+        content.append(&mute_box);
+
+        // Vrijeme odgode, granica (kraj radnog dana) i tekst "sljedeći put" se mijenjaju dok
+        // prozor stoji — osvježava se svake minute i nakon svakog klika na strelice.
+        let refresh: Rc<dyn Fn()> = {
+            let (limit, steps) = (snooze_limit.clone(), snooze_steps.clone());
+            let (snooze_box, snooze_button, snooze_note) =
+                (snooze_box.clone(), snooze_button.clone(), snooze_note.clone());
+            let (back, forward, next_note) = (snooze_back.clone(), snooze_forward.clone(), next_note.clone());
+            Rc::new(move || {
+                let now = Local::now();
+                let max = ReminderSnooze::max_steps(now, limit(now));
+                snooze_box.set_visible(max > 0);
+                if max > 0 {
+                    let shown = steps.get().min(max);
+                    snooze_button.set_label(&format!("Podsjeti za {}", ReminderSnooze::label(shown)));
+                    back.set_sensitive(shown > 1);
+                    forward.set_sensitive(shown < max);
+                    snooze_note.set_label(&snooze_explanation(now + ReminderSnooze::duration(shown)));
+                }
+                next_note.set_label(&next_reminder_note(now));
+            })
+        };
+        {
+            let (steps, limit, refresh) = (snooze_steps.clone(), snooze_limit.clone(), refresh.clone());
+            snooze_back.connect_clicked(move |_| {
+                // Od trajanja koje se vidi, ne od odabranog koje možda više ne stane.
+                let now = Local::now();
+                let shown = steps.get().min(ReminderSnooze::max_steps(now, limit(now)));
+                steps.set(shown.saturating_sub(1).max(1));
+                refresh();
+            });
+        }
+        {
+            let (steps, limit, refresh) = (snooze_steps.clone(), snooze_limit.clone(), refresh.clone());
+            snooze_forward.connect_clicked(move |_| {
+                let now = Local::now();
+                let max = ReminderSnooze::max_steps(now, limit(now));
+                steps.set((steps.get().min(max) + 1).min(max));
+                refresh();
+            });
+        }
+        refresh();
+
+        // Provjera svake sekunde, osvježavanje kad se promijeni minuta (kao TimelineView
+        // .everyMinute na macOS-u). Staje kad se prozor uništi.
+        let alive = Rc::new(Cell::new(true));
+        {
+            let alive = alive.clone();
+            window.connect_destroy(move |_| alive.set(false));
+        }
+        {
+            let refresh = refresh.clone();
+            let mut minute = minute_key(Local::now());
+            glib::timeout_add_seconds_local(1, move || {
+                if !alive.get() {
+                    return ControlFlow::Break;
+                }
+                let now = minute_key(Local::now());
+                if now != minute {
+                    minute = now;
+                    refresh();
+                }
+                ControlFlow::Continue
+            });
+        }
 
         content.add_css_class("brand-card");
         content.set_halign(Align::Center);
         content.set_valign(Align::Center);
         ui::pad(&content, 22);
-        content.set_size_request(360, -1);
+        content.set_size_request(400, -1);
 
         let key = EventControllerKey::new();
         {
             let win = window.clone();
-            let cb = on_dismiss.clone();
+            let (cb, choice) = (on_snooze.clone(), snooze_choice.clone());
             key.connect_key_pressed(move |_, keyval, _, _| {
                 if keyval == Key::Escape {
+                    let duration = choice();
                     win.destroy();
-                    cb();
+                    cb(duration);
                     return Propagation::Stop;
                 }
                 Propagation::Proceed
@@ -149,12 +273,13 @@ impl StartupReminder {
         }
         window.add_controller(key);
 
-        // Alt+F4 / zatvaranje iz window managera = Kasnije — inače engine misli da je prozor
-        // još otvoren. Programska zatvaranja idu preko `destroy()`, koji ovaj signal ne šalje.
+        // Alt+F4 / zatvaranje iz window managera = odgoda, kao Esc — inače engine misli da je
+        // prozor još otvoren. Programska zatvaranja idu preko `destroy()`, koji ovaj signal ne
+        // šalje.
         {
-            let cb = on_dismiss.clone();
+            let (cb, choice) = (on_snooze.clone(), snooze_choice.clone());
             window.connect_close_request(move |_| {
-                cb();
+                cb(choice());
                 Propagation::Proceed
             });
         }
@@ -212,6 +337,26 @@ fn step_button(glyph: &str) -> Button {
     b.add_css_class("yellow");
     b.add_css_class("step");
     b
+}
+
+/// Siva strelica uz "Podsjeti za …" — mijenja trajanje odgode za 30 min.
+fn gray_step_button(glyph: &str) -> Button {
+    let b = Button::with_label(glyph);
+    b.add_css_class("snooze-step");
+    b
+}
+
+/// Minuta kao broj — za osvježavanje teksta kad se promijeni.
+fn minute_key(now: DateTime<Local>) -> (u32, u32) {
+    (now.hour(), now.minute())
+}
+
+fn snooze_explanation(at: DateTime<Local>) -> String {
+    format!(
+        "Podsjetnik se ponovno prikazuje u {}. Ako prije toga zaklopiš laptop ili odeš od \
+         računala, prikazat će se čim se vratiš.",
+        Fmt::hhmm(at)
+    )
 }
 
 fn subtitle(backfill_from: Option<DateTime<Local>>) -> String {

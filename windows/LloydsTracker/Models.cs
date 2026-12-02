@@ -111,6 +111,11 @@ public sealed class AppSettings
     [JsonPropertyName("soundEnabled")]
     public bool SoundEnabled { get; set; } = true;
 
+    /// <summary>The day (dayKey) on which "Ne prikazuj danas" was clicked in the reminder — no
+    /// start-of-day reminder pops up that day, not even after a restart. Empty = not muted.</summary>
+    [JsonPropertyName("startReminderMutedDay")]
+    public string StartReminderMutedDay { get; set; } = "";
+
     /// <summary>Once a day, ask GitHub whether a new version exists (it only notifies, never
     /// installs).</summary>
     [JsonPropertyName("updateCheckEnabled")]
@@ -140,6 +145,58 @@ public sealed class AppSettings
     public int WorkdayStartMinute { get; set; } = 30;
 
     public AppSettings Clone() => (AppSettings)MemberwiseClone();
+}
+
+// MARK: - Reminder snooze
+
+/// <summary>"Podsjeti za …" and "Ne prikazuj danas" in the start-of-day reminder (mirrors the
+/// macOS ReminderSnooze).</summary>
+internal static class ReminderSnooze
+{
+    /// <summary>The snooze is chosen in steps of 30 min.</summary>
+    public static readonly TimeSpan Step = TimeSpan.FromMinutes(30);
+    /// <summary>The default snooze is 1 h.</summary>
+    public const int DefaultSteps = 2;
+
+    /// <summary>How many steps fit so that the reminder pops up before <paramref name="limit"/>
+    /// (end of the work day or midnight) — at <paramref name="limit"/> or later it would no longer
+    /// pop up. 0 = no snooze on offer.</summary>
+    public static int MaxSteps(DateTime now, DateTime limit)
+    {
+        var remaining = limit - now;
+        if (remaining <= Step) return 0;
+        return (int)Math.Ceiling(remaining / Step) - 1;
+    }
+
+    /// <summary>"30 min", "1 h", "1,5 h", "2 h" …</summary>
+    public static string Label(int steps)
+    {
+        int minutes = steps * 30;
+        if (minutes < 60) return $"{minutes} min";
+        return minutes % 60 == 0 ? $"{minutes / 60} h" : $"{minutes / 60},5 h";
+    }
+
+    /// <summary>The next day the reminder shows again — tomorrow, and with "Preskoči vikende" the
+    /// next working day (on Friday that's Monday).</summary>
+    public static DateTime NextReminderDay(DateTime now, bool skipWeekends)
+    {
+        var day = now.Date.AddDays(1);
+        while (skipWeekends && day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
+            day = day.AddDays(1);
+        return day;
+    }
+
+    /// <summary>The weekday in the accusative, for "sljedeći put u ponedjeljak".</summary>
+    public static string WeekdayAccusative(DateTime date) => date.DayOfWeek switch
+    {
+        DayOfWeek.Sunday => "nedjelju",
+        DayOfWeek.Monday => "ponedjeljak",
+        DayOfWeek.Tuesday => "utorak",
+        DayOfWeek.Wednesday => "srijedu",
+        DayOfWeek.Thursday => "četvrtak",
+        DayOfWeek.Friday => "petak",
+        _ => "subotu",
+    };
 }
 
 /// <summary>One block (or merged run of blocks) inside a prompt period, with its text.

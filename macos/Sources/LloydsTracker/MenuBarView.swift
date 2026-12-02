@@ -202,6 +202,9 @@ struct MenuBarView: View {
                     .buttonStyle(.plain)
                 }
             } else {
+                if engine.isStartReminderMutedToday {
+                    mutedReminderRow
+                }
                 Button {
                     engine.start()
                 } label: {
@@ -220,6 +223,32 @@ struct MenuBarView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+    }
+
+    /// "Ne prikazuj danas" iz podsjetnika — vidi se do Starta ili kraja dana. "Poništi"
+    /// vraća današnje podsjetnike, ali pop-up ne prikazuje odmah.
+    private var mutedReminderRow: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "moon.zzz")
+                .font(.system(size: 10))
+            Text("Podsjetnik utišan do sutra")
+                .font(.system(size: 11))
+            Text("·")
+                .font(.system(size: 11))
+            Button {
+                engine.unmuteStartReminder()
+            } label: {
+                Text("Poništi")
+                    .font(.system(size: 11, weight: .semibold))
+                    .underline()
+                    .foregroundStyle(Color.lloydsYellow)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Vrati današnji podsjetnik na početak radnog dana")
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(Color.lloydsGray.opacity(0.8))
     }
 
     private let stopRed = Color(red: 1.0, green: 0.36, blue: 0.31)

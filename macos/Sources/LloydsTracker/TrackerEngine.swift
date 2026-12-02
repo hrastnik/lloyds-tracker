@@ -64,6 +64,15 @@ final class TrackerEngine: ObservableObject {
     /// je dan u međuvremenu pokrenut. Drži se u memoriji: kod restarta aplikacije ulogu
     /// ionako preuzima podsjetnik kod pokretanja.
     private var workdayReminderDayKey: String?
+    /// "Podsjeti za …" — do kad je podsjetnik odgođen. Drži se u memoriji: kod restarta
+    /// aplikacije ionako iskoči podsjetnik kod pokretanja (to je i povratak za računalo).
+    private var reminderSnoozedUntil: Date?
+    /// Za vrijeme odgode ekran je bio zaključan ili je računalo spavalo — povratak za
+    /// računalo prikaže podsjetnik odmah, ne čeka zadano vrijeme.
+    private var reminderSnoozeAway = false
+    /// Nakon buđenja se povratak prihvaća tek nakon par sekundi — obavijest o zaključavanju
+    /// zna stići tek nakon buđenja, a podsjetnik ne smije iskočiti ispod zaključanog ekrana.
+    private var reminderReturnNotBefore: Date?
     private let updatePopup = UpdatePopupController()
     /// Prva provjera nove verzije malo nakon pokretanja (da se app slegne), dalje jednom
     /// dnevno; nakon neuspjele (nema mreže) opet za sat.
@@ -100,6 +109,7 @@ final class TrackerEngine: ObservableObject {
                 guard let self else { return }
                 let now = Date()
                 self.isLocked = true
+                if self.reminderSnoozedUntil != nil { self.reminderSnoozeAway = true }
                 if let lastTickAt = self.lastTickAt, now.timeIntervalSince(lastTickAt) > self.lockTickGap {
                     self.lockedAt = lastTickAt
                 } else {
@@ -109,6 +119,17 @@ final class TrackerEngine: ObservableObject {
         }
         dnc.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.isLocked = false }
+        }
+        // Spavanje (zaklopljen laptop) bez zaključavanja je isto odlazak od računala.
+        let wnc = NSWorkspace.shared.notificationCenter
+        wnc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.reminderSnoozedUntil != nil else { return }
+                self.reminderSnoozeAway = true
+            }
+        }
+        wnc.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.reminderReturnNotBefore = Date().addingTimeInterval(5) }
         }
 
         let t = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
@@ -136,7 +157,7 @@ final class TrackerEngine: ObservableObject {
     /// radnog dana šuti — javi se u zadano vrijeme (`checkWorkdayStart`).
     func showStartupReminderIfNeeded() {
         let now = Date()
-        guard settings.showStartupReminder, !isTracking, !prompt.isVisible,
+        guard settings.showStartupReminder, !isTracking, !prompt.isVisible, !isStartReminderMuted(now),
               !isSkippedWeekend(now), !isBeforeWorkday(now), !isAfterWorkday(now) else { return }
         presentStartReminder(now: now)
     }
@@ -153,6 +174,9 @@ final class TrackerEngine: ObservableObject {
         sessionStart = now
         workdayReminderDayKey = currentDayKey
         startupReminder.close()
+        // Ručni Start poništava i odgodu i "Ne prikazuj danas".
+        clearReminderSnooze()
+        if !settings.startReminderMutedDay.isEmpty { settings.startReminderMutedDay = "" }
 
         // Nadoknada vrijedi samo unutar današnjeg dana — sigurnosna ograda da početak nikad
         // ne padne u jučer (prvi prompt bi onda pitao za period od 25 h).
@@ -631,7 +655,10 @@ final class TrackerEngine: ObservableObject {
     /// spavalo — čim se probudi i otključa (timer se nakon buđenja nastavi vrtjeti, pa ga
     /// uhvati prvi idući tick). Javlja se jednom dnevno.
     private func checkWorkdayStart(now: Date) {
+        // Odgođen podsjetnik iskoči u svoje vrijeme (`checkSnoozedReminder`), a utišan dan
+        // nema podsjetnika.
         guard settings.workdayStartEnabled, !isTracking, !isLocked, !prompt.isVisible,
+              reminderSnoozedUntil == nil, !isStartReminderMuted(now),
               !isSkippedWeekend(now), !isAfterWorkday(now),
               let start = workdayStart(on: now), now >= start else { return }
 
@@ -683,19 +710,106 @@ final class TrackerEngine: ObservableObject {
             startOptions: backfillOptions(now: now),
             // Ako je prozor prenoćio, odabrano vrijeme je jučerašnje — start() ga odbaci i
             // kreće od sada, pa dan nikad ne počne jučer.
+            snoozeLimit: { [weak self] now in self?.snoozeLimit(now: now) ?? now },
+            nextReminderNote: { [weak self] now in self?.nextReminderNote(now: now) ?? "" },
             onStart: { [weak self] from in self?.start(from: from) },
-            onDismiss: { [weak self] in self?.startReminderDismissed() }
+            onSnooze: { [weak self] duration in self?.snoozeStartReminder(for: duration) },
+            onMuteToday: { [weak self] in self?.muteStartReminderToday() }
         )
     }
 
-    /// "Kasnije" — ako je radni dan već počeo, današnji podsjetnik je time odrađen. Inače bi
+    /// Podsjetnik zatvoren bez Starta — ako je radni dan već počeo, današnji podsjetnik u
+    /// zadano vrijeme je time odrađen (dalje vrijedi odgoda ili utišan dan). Inače bi
     /// podsjetnik otvoren prije početka radnog dana (pokretanje u 7:50, radni dan u 8:00) i
-    /// odbijen nakon njega odmah iskočio opet, sa zvukom.
+    /// zatvoren nakon njega odmah iskočio opet, sa zvukom.
     private func startReminderDismissed() {
         let now = Date()
         if let start = workdayStart(on: now), now >= start {
             workdayReminderDayKey = Store.dayKey(now)
         }
+    }
+
+    // MARK: - Odgoda podsjetnika
+
+    /// "Podsjeti za …" (i Esc) — podsjetnik se opet prikaže nakon `duration`, a ranije ako
+    /// se korisnik u međuvremenu vrati za računalo (`checkSnoozedReminder`). nil = odgoda
+    /// se više ne nudi (kraj radnog dana je preblizu), pa se prozor samo zatvori.
+    private func snoozeStartReminder(for duration: TimeInterval?) {
+        startReminderDismissed()
+        clearReminderSnooze()
+        guard let duration else { return }
+        reminderSnoozedUntil = Date().addingTimeInterval(duration)
+    }
+
+    /// "Ne prikazuj danas" — do kraja dana ne iskače nijedan podsjetnik na početak dana, ni
+    /// nakon restarta aplikacije. Poništava ga Start ili "Poništi" u meniju.
+    private func muteStartReminderToday() {
+        startReminderDismissed()
+        clearReminderSnooze()
+        settings.startReminderMutedDay = Store.dayKey(Date())
+    }
+
+    /// "Poništi" u meniju — vraća današnje podsjetnike, ali ne prikazuje pop-up odmah. Ako je
+    /// aplikacija u međuvremenu restartana, današnji termin nije označen kao odrađen, pa bi
+    /// bez `startReminderDismissed` podsjetnik iskočio već na idućem ticku.
+    func unmuteStartReminder() {
+        startReminderDismissed()
+        settings.startReminderMutedDay = ""
+    }
+
+    var isStartReminderMutedToday: Bool { isStartReminderMuted(Date()) }
+
+    private func isStartReminderMuted(_ date: Date) -> Bool {
+        settings.startReminderMutedDay == Store.dayKey(date)
+    }
+
+    private func clearReminderSnooze() {
+        reminderSnoozedUntil = nil
+        reminderSnoozeAway = false
+    }
+
+    /// Odgođen podsjetnik iskoči u zadano vrijeme ili čim se korisnik vrati za računalo
+    /// (otključavanje ili buđenje nakon zaključavanja/spavanja za vrijeme odgode) — što
+    /// prije dođe. Ako je ekran tad zaključan, čeka otključavanje.
+    private func checkSnoozedReminder(now: Date) {
+        guard let until = reminderSnoozedUntil else { return }
+        // Odgoda vrijedi samo za dan u kojem je zadana; tracking ili isključeni podsjetnici
+        // je ukidaju.
+        guard !isTracking, !isStartReminderMuted(now), Store.dayKey(now) == Store.dayKey(until),
+              settings.showStartupReminder || settings.workdayStartEnabled else {
+            clearReminderSnooze()
+            return
+        }
+        let returned = reminderSnoozeAway && !isLocked
+            && now >= (reminderReturnNotBefore ?? .distantPast)
+            && IdleMonitor.idleSeconds() < 5
+        guard now >= until || returned else { return }
+        guard !isLocked, !prompt.isVisible, !startupReminder.isVisible else { return }
+        clearReminderSnooze()
+        guard !isSkippedWeekend(now), !isAfterWorkday(now) else { return }
+        if settings.soundEnabled { NSSound(named: "Glass")?.play() }
+        presentStartReminder(now: now)
+    }
+
+    /// Najkasnije vrijeme do kojeg odgoda smije sezati: kraj radnog dana (auto-stop), a bez
+    /// njega ponoć — nakon toga podsjetnik ionako više ne iskače.
+    private func snoozeLimit(now: Date) -> Date {
+        let calendar = Calendar.current
+        let midnight = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now))!
+        guard settings.autoStopEnabled, workdayBounded else { return midnight }
+        return calendar.date(byAdding: .minute, value: autoStopMinuteOfDay, to: calendar.startOfDay(for: now)) ?? midnight
+    }
+
+    /// Tekst uz "Ne prikazuj danas": "sljedeći put sutra u 08:30" (u petak uz preskakanje
+    /// vikenda "u ponedjeljak"). Bez podsjetnika u zadano vrijeme sutrašnji iskoči kod
+    /// pokretanja, pa je bez sata.
+    private func nextReminderNote(now: Date) -> String {
+        let calendar = Calendar.current
+        let day = ReminderSnooze.nextReminderDay(after: now, skipWeekends: settings.skipWeekendReminders)
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now))!
+        let when = calendar.isDate(day, inSameDayAs: tomorrow) ? "sutra" : "u \(ReminderSnooze.weekdayAccusative(day))"
+        guard let start = workdayStart(on: day) else { return "sljedeći put \(when)" }
+        return "sljedeći put \(when) u \(Fmt.hhmm(start))"
     }
 
     // MARK: - Prekinuta sesija
@@ -838,6 +952,7 @@ final class TrackerEngine: ObservableObject {
         let previousTick = lastTickAt
         lastTickAt = now
         persistSession()
+        checkSnoozedReminder(now: now)
         checkWorkdayStart(now: now)
         refreshStartReminderOptions(now: now)
         checkForUpdateIfDue(now: now)

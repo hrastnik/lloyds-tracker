@@ -18,7 +18,9 @@ Ujutro te sam podsjeti: u zadano vrijeme početka radnog dana (default **8:30**)
 pop-up, a ako je računalo tada spavalo — čim ga probudiš. Ako laptop otvoriš tek u 9:30,
 nudi i **start od ranijeg vremena** (8:30, 8:45 … u koracima intervala), pa se jutro nadoknadi.
 Nakon Starta prompt odmah pita za to propušteno vrijeme (bez tekućeg intervala, koji ide u
-sljedeći prompt). Vikendom šuti (može se isključiti), a i prije početka i nakon kraja radnog
+sljedeći prompt). Pop-up se može **odgoditi** (*Podsjeti za 1 h*, u koracima od 30 min — ili
+ranije, čim se vratiš za računalo nakon zaključavanja ili spavanja) ili **utišati za taj dan**
+(*Ne prikazuj danas*, poništava se iz menija). Vikendom šuti (može se isključiti), a i prije početka i nakon kraja radnog
 dana (vrijeme zaustavljanja) — računalo upaljeno u 8:00 ili navečer ne pita za početak dana.
 
 Gašenje računala usred dana ne izgubi tracking: upališ li ga još u radnom vremenu, tracking se

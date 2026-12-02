@@ -160,14 +160,26 @@ impl App {
                     me.clone().mutate(move |engine| engine.on_reminder_start(from));
                 };
                 let me = self.clone();
-                let on_dismiss = move || me.clone().mutate(|engine| engine.on_reminder_dismissed());
+                let on_snooze = move |duration: Option<chrono::Duration>| {
+                    me.clone().mutate(move |engine| engine.on_reminder_snoozed(duration));
+                };
+                let me = self.clone();
+                let on_mute = move || me.clone().mutate(|engine| engine.on_reminder_muted());
+                // Prozor ih pita iz GTK callbacka (timer, klik), nikad usred `mutate`.
+                let me = self.clone();
+                let snooze_limit = move |now| me.engine.borrow().snooze_limit(now);
+                let me = self.clone();
+                let next_reminder_note = move |now| me.engine.borrow().next_reminder_note(now);
 
                 let window = StartupReminder::new(
                     &self.gtk,
                     &day_title,
                     start_options,
+                    snooze_limit,
+                    next_reminder_note,
                     on_start,
-                    on_dismiss,
+                    on_snooze,
+                    on_mute,
                 );
                 *self.reminder.borrow_mut() = Some(window);
             }
@@ -334,6 +346,7 @@ impl App {
             TrayCommand::OpenSummary => self.open_summary(None),
             TrayCommand::OpenSettings => self.open_settings(),
             TrayCommand::OpenUpdatePage => self.clone().mutate(|engine| engine.open_update_page()),
+            TrayCommand::UnmuteStartReminder => self.clone().mutate(|engine| engine.unmute_start_reminder()),
             TrayCommand::Quit => self.gtk.quit(),
         }
     }

@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
+using WinFormsTimer = System.Windows.Forms.Timer;
 
 namespace LloydsTracker;
 
@@ -21,18 +22,26 @@ internal sealed class StartupReminderController
 
     /// <summary><paramref name="startOptions"/> (from a start of the work day that has already
     /// passed — or the end of today's last entry — up to the start of the current interval, along
-    /// the interval grid) adds ‹ › arrows that move the start. <paramref name="onStart"/> gets the chosen time, or null to start from now.</summary>
-    public void Show(string dayTitle, IReadOnlyList<DateTime> startOptions, Action<DateTime?> onStart, Action onDismiss)
+    /// the interval grid) adds ‹ › arrows that move the start. <paramref name="onStart"/> gets the chosen time, or null to start from now.
+    /// <paramref name="snoozeLimit"/> gives the snooze limit for a moment (end of the work day or
+    /// midnight) and <paramref name="nextReminderNote"/> the text next to "Ne prikazuj danas" —
+    /// both are computed live, since the window can stay up for hours.
+    /// <paramref name="onSnooze"/> gets the chosen snooze, or null when no snooze is on offer any
+    /// more (Esc close to the end of the work day) — then the window just closes.</summary>
+    public void Show(string dayTitle, IReadOnlyList<DateTime> startOptions,
+        Func<DateTime, DateTime> snoozeLimit, Func<DateTime, string> nextReminderNote,
+        Action<DateTime?> onStart, Action<TimeSpan?> onSnooze, Action onMuteToday)
     {
         if (IsVisible) return;
         FocusReturn.Remember();
-        var form = new StartupReminderForm(dayTitle, startOptions,
+        var form = new StartupReminderForm(dayTitle, startOptions, snoozeLimit, nextReminderNote,
             onStart: from => { Close(); onStart(from); },
-            onDismiss: () => { Close(); onDismiss(); });
+            onSnooze: duration => { Close(); onSnooze(duration); },
+            onMuteToday: () => { Close(); onMuteToday(); });
         _form = form;
-        // Closed by the system (Alt+F4) rather than by us — same as "Kasnije". Close() forgets
+        // Closed by the system (Alt+F4) rather than by us — same as Esc (snooze). Close() forgets
         // the form first, so this doesn't fire twice.
-        form.FormClosed += (_, _) => { if (_form == form) { Forget(); onDismiss(); } };
+        form.FormClosed += (_, _) => { if (_form == form) { Forget(); onSnooze(form.SnoozeChoice()); } };
         form.Appear();
         ShownAt = DateTime.Now;
         ShownBackfillFrom = startOptions.Count > 0 ? startOptions[0] : null;
@@ -68,7 +77,12 @@ internal sealed class StartupReminderForm : Form
 {
     /// <summary>The parameter is the chosen time, or null to start from now.</summary>
     private readonly Action<DateTime?> _onStart;
-    private readonly Action _onDismiss;
+    /// <summary>The parameter is the chosen snooze, or null when no snooze is on offer.</summary>
+    private readonly Action<TimeSpan?> _onSnooze;
+    private readonly Action _onMuteToday;
+    private readonly Func<DateTime, DateTime> _snoozeLimit;
+    private readonly Func<DateTime, string> _nextReminderNote;
+    private readonly string _dayTitle;
     /// <summary>Not empty → the morning backfill is offered too: the arrows move the start from the
     /// start of the work day (or the end of today's last entry) up to the start of the current
     /// interval.</summary>
@@ -77,15 +91,32 @@ internal sealed class StartupReminderForm : Form
     /// of the work day, or the end of today's last entry) — that's the reason the pop-up appeared
     /// at the set time in the first place.</summary>
     private int _selection;
+    /// <summary>The chosen snooze in steps of 30 min (default 1 h). If it no longer fits before the
+    /// end of the work day, the longest one that fits applies (<see cref="EffectiveSnoozeSteps"/>).</summary>
+    private int _snoozeSteps = ReminderSnooze.DefaultSteps;
     private Label _subtitle = null!;
     private FlatButton _start = null!;
     /// <summary>Only with a backfill offer.</summary>
     private FlatButton? _stepBack, _stepForward;
+    /// <summary>Only while a snooze is on offer.</summary>
+    private FlatButton? _snooze, _snoozeBack, _snoozeForward;
+    private Label? _snoozeExplanation;
+    private Label _note = null!;
+    /// <summary>The snooze time and its limit (end of the work day) change while the window stays up
+    /// — the texts refresh when the minute changes, and the layout when the snooze row comes or goes.</summary>
+    private readonly WinFormsTimer _tick = new() { Interval = 1000 };
+    private int _shownMinute = -1;
 
-    public StartupReminderForm(string dayTitle, IReadOnlyList<DateTime> startOptions, Action<DateTime?> onStart, Action onDismiss)
+    public StartupReminderForm(string dayTitle, IReadOnlyList<DateTime> startOptions,
+        Func<DateTime, DateTime> snoozeLimit, Func<DateTime, string> nextReminderNote,
+        Action<DateTime?> onStart, Action<TimeSpan?> onSnooze, Action onMuteToday)
     {
         _onStart = onStart;
-        _onDismiss = onDismiss;
+        _onSnooze = onSnooze;
+        _onMuteToday = onMuteToday;
+        _snoozeLimit = snoozeLimit;
+        _nextReminderNote = nextReminderNote;
+        _dayTitle = dayTitle;
         _startOptions = startOptions;
 
         FormBorderStyle = FormBorderStyle.None;
@@ -94,13 +125,29 @@ internal sealed class StartupReminderForm : Form
         KeyPreview = true;
         StartPosition = FormStartPosition.Manual;
         BackColor = Palette.Black;
-        ClientSize = new Size(Brand.S(360), Brand.S(10));
+        ClientSize = new Size(Brand.S(400), Brand.S(10));
 
-        Build(dayTitle);
+        Build();
+
+        _tick.Tick += (_, _) => RefreshMinute(DateTime.Now);
+        _tick.Start();
     }
 
-    private void Build(string dayTitle)
+    private int MaxSnoozeSteps(DateTime now) => ReminderSnooze.MaxSteps(now, _snoozeLimit(now));
+
+    private int EffectiveSnoozeSteps(DateTime now) => Math.Min(_snoozeSteps, MaxSnoozeSteps(now));
+
+    /// <summary>What Esc / Alt+F4 / the snooze button choose — measured from now. null = no snooze
+    /// on offer any more.</summary>
+    public TimeSpan? SnoozeChoice()
     {
+        int steps = EffectiveSnoozeSteps(DateTime.Now);
+        return steps > 0 ? ReminderSnooze.Step * steps : null;
+    }
+
+    private void Build()
+    {
+        var now = DateTime.Now;
         int pad = Brand.S(22);
         int innerW = ClientSize.Width - pad * 2;
         int y = pad;
@@ -111,7 +158,7 @@ internal sealed class StartupReminderForm : Form
         lloyds.Location = new Point(square.Right + Brand.S(8), (Brand.S(18) - lloyds.Height) / 2);
         var tracker = new TrackedLabel { Text = "TRACKER", Font = Brand.Ui(10.5f), ForeColor = Palette.Gray, Tracking = 2f, BackColor = Palette.Black };
         tracker.Location = new Point(lloyds.Right + Brand.S(6), (Brand.S(18) - tracker.Height) / 2);
-        var day = new Label { AutoSize = true, Text = dayTitle, Font = Brand.Ui(8f), ForeColor = Palette.Gray.OverBlack(0.7), BackColor = Palette.Black };
+        var day = new Label { AutoSize = true, Text = _dayTitle, Font = Brand.Ui(8f), ForeColor = Palette.Gray.OverBlack(0.7), BackColor = Palette.Black };
         Brand.FitDayTitle(day, innerW - tracker.Right - Brand.S(12));
         day.Location = new Point(innerW - day.PreferredWidth, (Brand.S(18) - day.Height) / 2);
         day.Anchor = AnchorStyles.Top | AnchorStyles.Right;
@@ -124,7 +171,7 @@ internal sealed class StartupReminderForm : Form
         y += title.Height + Brand.S(6);
 
         var subtitle = new Label { AutoSize = false, Text = SubtitleText(), Font = Brand.Ui(9f), ForeColor = Palette.Gray, BackColor = Palette.Black, Location = new Point(pad, y), Width = innerW };
-        subtitle.Height = TextRenderer.MeasureText(subtitle.Text, subtitle.Font, new Size(innerW, int.MaxValue), TextFormatFlags.WordBreak).Height + Brand.S(2);
+        subtitle.Height = WrappedHeight(subtitle.Text, subtitle.Font, innerW);
         Controls.Add(subtitle);
         _subtitle = subtitle;
         y += subtitle.Height + Brand.S(16);
@@ -133,12 +180,12 @@ internal sealed class StartupReminderForm : Form
         // the default, no separate picker.
         int h = Brand.S(40);
         int left = pad;
-        int right = pad + innerW - Brand.S(88) - Brand.S(10);
+        int right = pad + innerW;
         FlatButton? back = null, forward = null;
         if (_startOptions.Count > 0)
         {
-            back = StepButton("‹", new Point(left, y), h);
-            forward = StepButton("›", new Point(right - back.Width, y), h);
+            back = StepButton("‹", new Point(left, y), h, yellow: true);
+            forward = StepButton("›", new Point(right - Brand.S(30), y), h, yellow: true);
             left = back.Right + Brand.S(2);
             right = forward.Left - Brand.S(2);
         }
@@ -158,19 +205,110 @@ internal sealed class StartupReminderForm : Form
             _stepForward = stepForward;
             ShowSelection();
         }
+        y += h;
 
-        var later = new FlatButton { Focusable = false, Text = "Kasnije", TextColor = Palette.Gray, BorderColor = Palette.White.OverBlack(0.2), BorderWidth = 1, CornerRadius = 10, Font = Brand.Ui(10f, FontStyle.Bold), BackColor = Palette.Black, Size = new Size(Brand.S(88), Brand.S(40)), Location = new Point(pad + innerW - Brand.S(88), y) };
-        later.Click += (_, _) => _onDismiss();
-        Controls.Add(later);
-        y += Brand.S(40);
-        y += pad;
+        // Snooze — same shape as Start, but gray: ‹ › change the duration by 30 min.
+        _snooze = _snoozeBack = _snoozeForward = null;
+        _snoozeExplanation = null;
+        if (MaxSnoozeSteps(now) > 0)
+        {
+            y += Brand.S(8);
+            var snoozeBack = StepButton("‹", new Point(pad, y), h, yellow: false);
+            var snoozeForward = StepButton("›", new Point(pad + innerW - Brand.S(30), y), h, yellow: false);
+            var snooze = new FlatButton
+            {
+                Focusable = false, Fill = Palette.White.OverBlack(0.04), BorderColor = Palette.White.OverBlack(0.18), BorderWidth = 1,
+                TextColor = Palette.White.OverBlack(0.88), Font = Brand.Ui(10f, FontStyle.Bold), CornerRadius = 10, BackColor = Palette.Black,
+                Location = new Point(snoozeBack.Right + Brand.S(2), y), Size = new Size(snoozeForward.Left - Brand.S(2) - snoozeBack.Right - Brand.S(2), h),
+            };
+            snooze.Click += (_, _) => _onSnooze(SnoozeChoice());
+            snoozeBack.Click += (_, _) => StepSnooze(-1);
+            snoozeForward.Click += (_, _) => StepSnooze(+1);
+            Controls.AddRange(new Control[] { snoozeBack, snooze, snoozeForward });
+            _snooze = snooze;
+            _snoozeBack = snoozeBack;
+            _snoozeForward = snoozeForward;
+            y += h + Brand.S(8);
+
+            var explanation = new Label { AutoSize = false, Text = SnoozeExplanation(now), Font = Brand.Ui(8.25f), ForeColor = Palette.Gray.OverBlack(0.65), BackColor = Palette.Black, Location = new Point(pad + Brand.S(2), y), Width = innerW - Brand.S(4) };
+            explanation.Height = WrappedHeight(explanation.Text, explanation.Font, explanation.Width);
+            Controls.Add(explanation);
+            _snoozeExplanation = explanation;
+            y += explanation.Height;
+        }
+        y += Brand.S(16);
+
+        // "Ne prikazuj danas" — mutes both reminders until the end of the day (also after a restart).
+        var divider = new Panel { BackColor = Palette.White.OverBlack(0.08), Location = new Point(pad, y), Size = new Size(innerW, 1) };
+        Controls.Add(divider);
+        y += 1 + Brand.S(12);
+
+        var muteFont = Brand.Ui(9f, FontStyle.Bold | FontStyle.Underline);
+        var mute = new FlatButton { Focusable = false, Text = "Ne prikazuj danas", TextColor = Palette.Gray, Font = muteFont, BackColor = Palette.Black, Location = new Point(pad, y), Size = new Size(FlatButton.TextWidth("Ne prikazuj danas", muteFont) + Brand.S(4), Brand.S(20)) };
+        mute.Click += (_, _) => _onMuteToday();
+        Controls.Add(mute);
+        var note = new Label { AutoSize = false, TextAlign = ContentAlignment.MiddleRight, Text = _nextReminderNote(now), Font = Brand.Ui(7.5f), ForeColor = Palette.Gray.OverBlack(0.5), BackColor = Palette.Black, Location = new Point(mute.Right + Brand.S(8), y), Size = new Size(pad + innerW - mute.Right - Brand.S(8), mute.Height) };
+        Controls.Add(note);
+        _note = note;
+        y += mute.Height + pad;
 
         ClientSize = new Size(ClientSize.Width, y);
 
         var wa = PromptGeometry.PromptScreen().WorkingArea;
         Location = new Point(wa.Right - Width - Brand.S(24), wa.Top + Brand.S(24));
         Region = Brand.RoundedRegion(Size, Brand.Sf(16));
+        _shownMinute = MinuteOf(now);
+        ShowSnooze(now);
     }
+
+    private static int WrappedHeight(string text, Font font, int width)
+        => TextRenderer.MeasureText(text, font, new Size(width, int.MaxValue), TextFormatFlags.WordBreak).Height + Brand.S(2);
+
+    private static int MinuteOf(DateTime t) => (int)(t.Ticks / TimeSpan.TicksPerMinute);
+
+    /// <summary>Once a minute: a fresh snooze time and note; if the snooze row has to come or go
+    /// (the end of the work day is getting close), the window is laid out again.</summary>
+    private void RefreshMinute(DateTime now)
+    {
+        if (IsDisposed || MinuteOf(now) == _shownMinute) return;
+        _shownMinute = MinuteOf(now);
+        if ((MaxSnoozeSteps(now) > 0) != (_snooze != null))
+        {
+            SuspendLayout();
+            var old = Controls.Cast<Control>().ToList();
+            Controls.Clear();
+            foreach (var c in old) c.Dispose();
+            Build();
+            ResumeLayout();
+            Invalidate();
+            return;
+        }
+        _note.Text = _nextReminderNote(now);
+        ShowSnooze(now);
+    }
+
+    private void StepSnooze(int delta)
+    {
+        var now = DateTime.Now;
+        int steps = EffectiveSnoozeSteps(now) + delta;
+        if (steps < 1 || steps > MaxSnoozeSteps(now)) return;
+        _snoozeSteps = steps;
+        ShowSnooze(now);
+    }
+
+    private void ShowSnooze(DateTime now)
+    {
+        if (_snooze is not FlatButton snooze || _snoozeBack is not FlatButton back || _snoozeForward is not FlatButton forward) return;
+        int steps = EffectiveSnoozeSteps(now);
+        snooze.Text = $"Podsjeti za {ReminderSnooze.Label(steps)}";
+        snooze.Invalidate();
+        SetStepEnabled(back, steps > 1, yellow: false);
+        SetStepEnabled(forward, steps < MaxSnoozeSteps(now), yellow: false);
+        if (_snoozeExplanation is Label explanation) explanation.Text = SnoozeExplanation(now);
+    }
+
+    private string SnoozeExplanation(DateTime now)
+        => $"Podsjetnik se ponovno prikazuje u {Fmt.Hhmm(now + ReminderSnooze.Step * EffectiveSnoozeSteps(now))}. Ako prije toga zaklopiš laptop ili odeš od računala, prikazat će se čim se vratiš.";
 
     private void ShowSelection()
     {
@@ -178,8 +316,8 @@ internal sealed class StartupReminderForm : Form
         _start.Invalidate();
         if (_stepBack is FlatButton back && _stepForward is FlatButton forward)
         {
-            SetStepEnabled(back, _selection > 0);
-            SetStepEnabled(forward, _selection < _startOptions.Count - 1);
+            SetStepEnabled(back, _selection > 0, yellow: true);
+            SetStepEnabled(forward, _selection < _startOptions.Count - 1, yellow: true);
         }
     }
 
@@ -214,16 +352,25 @@ internal sealed class StartupReminderForm : Form
     private string StartTitle()
         => SelectedStart() is DateTime from ? $"Start od {Fmt.Hhmm(from)}" : "Start — počni radni dan";
 
-    /// <summary>Arrow next to the Start button — moves the start by one interval.</summary>
-    private static FlatButton StepButton(string glyph, Point location, int height)
-        => new() { Focusable = false, Text = glyph, Fill = Palette.Yellow, TextColor = Palette.Black, Font = Brand.Ui(12f, FontStyle.Bold), CornerRadius = 10, BackColor = Palette.Black, Size = new Size(Brand.S(30), height), Location = location };
+    /// <summary>Arrow next to a button — moves the start (yellow, next to Start) or the snooze
+    /// duration (gray).</summary>
+    private static FlatButton StepButton(string glyph, Point location, int height, bool yellow)
+        => new() { Focusable = false, Text = glyph, Fill = yellow ? Palette.Yellow : Palette.White.OverBlack(0.08), TextColor = yellow ? Palette.Black : Palette.White.OverBlack(0.8), Font = Brand.Ui(12f, FontStyle.Bold), CornerRadius = 10, BackColor = Palette.Black, Size = new Size(Brand.S(30), height), Location = location };
 
-    private static void SetStepEnabled(FlatButton button, bool enabled)
+    private static void SetStepEnabled(FlatButton button, bool enabled, bool yellow)
     {
         button.Enabled = enabled;
-        button.Fill = enabled ? Palette.Yellow : Palette.Yellow.OverBlack(0.35);
-        // Black at 50 % over the dimmed yellow, flattened — GDI text doesn't blend.
-        button.TextColor = enabled ? Palette.Black : Palette.Yellow.OverBlack(0.175);
+        if (yellow)
+        {
+            button.Fill = enabled ? Palette.Yellow : Palette.Yellow.OverBlack(0.35);
+            // Black at 50 % over the dimmed yellow, flattened — GDI text doesn't blend.
+            button.TextColor = enabled ? Palette.Black : Palette.Yellow.OverBlack(0.175);
+        }
+        else
+        {
+            button.Fill = Palette.White.OverBlack(enabled ? 0.08 : 0.04);
+            button.TextColor = Palette.White.OverBlack(enabled ? 0.8 : 0.3);
+        }
         button.Cursor = enabled ? Cursors.Hand : Cursors.Default;
         button.Invalidate();
     }
@@ -235,7 +382,8 @@ internal sealed class StartupReminderForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
-        if (keyData == Keys.Escape) { _onDismiss(); return true; }
+        // Esc = snooze with the chosen duration (closing without a decision mustn't mute the day).
+        if (keyData == Keys.Escape) { _onSnooze(SnoozeChoice()); return true; }
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
@@ -246,5 +394,15 @@ internal sealed class StartupReminderForm : Form
         using var pen = new Pen(Palette.Yellow.With(0.35), 1f);
         using var path = Brand.RoundedRect(new RectangleF(0.5f, 0.5f, Width - 1, Height - 1), Brand.Sf(16));
         e.Graphics.DrawPath(pen, path);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _tick.Stop();
+            _tick.Dispose();
+        }
+        base.Dispose(disposing);
     }
 }

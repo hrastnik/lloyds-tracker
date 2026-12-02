@@ -24,6 +24,8 @@ pub enum TrayCommand {
     OpenSettings,
     /// Release stranica nove verzije (ništa se ne instalira samo).
     OpenUpdatePage,
+    /// "Vrati današnji podsjetnik" — poništava "Ne prikazuj danas" (bez prikaza pop-upa).
+    UnmuteStartReminder,
     Quit,
 }
 
@@ -40,6 +42,8 @@ pub struct TraySnapshot {
     pub hidden: usize,
     pub is_tracking: bool,
     pub is_paused: bool,
+    /// Podsjetnik na početak dana je utišan za danas ("Ne prikazuj danas").
+    pub reminder_muted: bool,
     pub can_prompt_now: bool,
     pub awaiting_final_answer: bool,
     /// Novija verzija na GitHubu (None = nema je).
@@ -74,6 +78,7 @@ impl TraySnapshot {
             hidden: engine.entries.len().saturating_sub(MAX_VISIBLE_ENTRIES),
             is_tracking: engine.is_tracking,
             is_paused: engine.pause_until.is_some(),
+            reminder_muted: engine.is_start_reminder_muted_today(),
             can_prompt_now: engine.can_prompt_now(),
             awaiting_final_answer: engine.awaiting_final_answer(),
             update: engine.available_update.as_ref().map(|u| u.version.clone()),
@@ -237,6 +242,10 @@ impl ksni::Tray for LloydsTray {
             }
             items.push(action("Završi dan", TrayCommand::Stop));
         } else {
+            // Pandan macOS retka "Podsjetnik utišan do sutra · Poništi" nad Startom.
+            if s.reminder_muted {
+                items.push(action("Vrati današnji podsjetnik", TrayCommand::UnmuteStartReminder));
+            }
             items.push(action("Start — počni radni dan", TrayCommand::Start));
         }
         items.push(MenuItem::Separator);

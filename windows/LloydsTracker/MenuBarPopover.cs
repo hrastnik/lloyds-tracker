@@ -267,6 +267,25 @@ internal sealed class MenuBarPopover : Form
         }
         else
         {
+            // "Ne prikazuj danas" from the reminder — visible until Start or the end of the day.
+            // "Poništi" brings today's reminders back, but doesn't show the pop-up right away.
+            if (_engine.IsStartReminderMutedToday)
+            {
+                var muted = new Label { AutoSize = true, Text = "Podsjetnik utišan do sutra  ·", Font = Brand.Ui(8.5f), ForeColor = Palette.Gray.OverBlack(0.8), BackColor = Palette.Black, Location = new Point(Brand.S(16), rowY) };
+                Controls.Add(muted);
+                var undoFont = Brand.Ui(8.5f, FontStyle.Bold | FontStyle.Underline);
+                var undo = new FlatButton
+                {
+                    Text = "Poništi", TextColor = Palette.Yellow, Font = undoFont, BackColor = Palette.Black,
+                    Size = new Size(FlatButton.TextWidth("Poništi", undoFont) + Brand.S(4), muted.Height),
+                    Location = new Point(muted.Right, rowY),
+                };
+                _tips.SetToolTip(undo, "Vrati današnji podsjetnik na početak radnog dana");
+                undo.Click += (_, _) => _engine.UnmuteStartReminder();
+                Controls.Add(undo);
+                rowY += muted.Height + Brand.S(8);
+            }
+
             var start = new FlatButton
             {
                 Text = "Start — počni radni dan", Fill = Palette.Yellow, TextColor = Palette.Black,

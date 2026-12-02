@@ -71,6 +71,15 @@ public sealed class TrackerEngine : IDisposable
     /// day got started meanwhile. Kept in memory: after an app restart the launch reminder
     /// takes over the role anyway.</summary>
     private string? _workdayReminderDayKey;
+    /// <summary>"Podsjeti za …" — when the snoozed reminder is due. Kept in memory: after an app
+    /// restart the launch reminder pops up anyway (that's also a return to the computer).</summary>
+    private DateTime? _reminderSnoozedUntil;
+    /// <summary>During the snooze the screen was locked or the computer slept — coming back to the
+    /// computer shows the reminder right away instead of waiting for the set time.</summary>
+    private bool _reminderSnoozeAway;
+    /// <summary>After a wake the return counts only after a few seconds — the lock event may arrive
+    /// only after the resume, and the reminder must not pop up under the lock screen.</summary>
+    private DateTime? _reminderReturnNotBefore;
     private readonly UpdatePopupController _updatePopup = new();
     /// <summary>First new-version check shortly after launch (so the app settles), then once a
     /// day; after a failed one (no network) again in an hour.</summary>
@@ -108,6 +117,7 @@ public sealed class TrackerEngine : IDisposable
 
         _ = _marshal.Handle; // force handle creation on the UI thread
         _session.Changed += OnSessionChanged;
+        _session.PowerChanged += OnPowerChanged;
 
         _timer = new WinFormsTimer { Interval = 1000 };
         _timer.Tick += (_, _) => Tick();
@@ -139,7 +149,7 @@ public sealed class TrackerEngine : IDisposable
     public void ShowStartupReminderIfNeeded()
     {
         var now = DateTime.Now;
-        if (!Settings.ShowStartupReminder || IsTracking || _prompt.IsVisible) return;
+        if (!Settings.ShowStartupReminder || IsTracking || _prompt.IsVisible || IsStartReminderMuted(now)) return;
         if (IsSkippedWeekend(now) || IsBeforeWorkday(now) || IsAfterWorkday(now)) return;
         PresentStartReminder(now);
     }
@@ -157,6 +167,9 @@ public sealed class TrackerEngine : IDisposable
         _sessionStart = now;
         _workdayReminderDayKey = CurrentDayKey;
         _startupReminder.Close();
+        // A manual Start cancels both the snooze and "Ne prikazuj danas".
+        ClearReminderSnooze();
+        if (!string.IsNullOrEmpty(Settings.StartReminderMutedDay)) MutateSettings(s => s.StartReminderMutedDay = "");
 
         // The backfill only counts inside today — a safety rail so the start can never land in
         // yesterday (the first prompt would then ask about a 25 h period).
@@ -661,6 +674,9 @@ public sealed class TrackerEngine : IDisposable
     private void CheckWorkdayStart(DateTime now)
     {
         if (!Settings.WorkdayStartEnabled || IsTracking || _session.IsLocked) return;
+        // A snoozed reminder pops up at its own time (CheckSnoozedReminder), and a muted day has no
+        // reminder.
+        if (_reminderSnoozedUntil != null || IsStartReminderMuted(now)) return;
         if (_prompt.IsVisible || IsSkippedWeekend(now) || IsAfterWorkday(now)) return;
         if (WorkdayStart(now) is not DateTime start || now < start) return;
 
@@ -706,20 +722,109 @@ public sealed class TrackerEngine : IDisposable
             _workdayReminderDayKey = Store.DayKey(now);
         _updatePopup.Close();
         _startupReminder.Show(Fmt.DayTitle(now), BackfillOptions(now),
+            snoozeLimit: SnoozeLimit,
+            nextReminderNote: NextReminderNote,
             // If the window stayed up overnight the chosen time is yesterday's — Start() drops it
             // and starts from now, so the day never begins yesterday.
             onStart: from => Start(from),
-            onDismiss: StartReminderDismissed);
+            onSnooze: SnoozeStartReminder,
+            onMuteToday: MuteStartReminderToday);
     }
 
-    /// <summary>"Kasnije" — if the work day has already started, today's reminder is done with.
+    /// <summary>The reminder closed without a Start — if the work day has already started, today's
+    /// reminder at the set time is done with (from then on the snooze or the muted day applies).
     /// Otherwise a reminder opened before the work day started (launch at 7:50, work day at 8:00)
-    /// and dismissed after it would pop up again right away, with a sound.</summary>
+    /// and closed after it would pop up again right away, with a sound.</summary>
     private void StartReminderDismissed()
     {
         var now = DateTime.Now;
         if (WorkdayStart(now) is DateTime start && now >= start)
             _workdayReminderDayKey = Store.DayKey(now);
+    }
+
+    // MARK: - Reminder snooze
+
+    /// <summary>"Podsjeti za …" (and Esc) — the reminder shows again after
+    /// <paramref name="duration"/>, or earlier if the user comes back to the computer meanwhile
+    /// (CheckSnoozedReminder). null = no snooze on offer any more (the end of the work day is too
+    /// close), so the window just closes.</summary>
+    private void SnoozeStartReminder(TimeSpan? duration)
+    {
+        StartReminderDismissed();
+        ClearReminderSnooze();
+        if (duration is TimeSpan d) _reminderSnoozedUntil = DateTime.Now + d;
+    }
+
+    /// <summary>"Ne prikazuj danas" — until the end of the day no start-of-day reminder pops up,
+    /// not even after an app restart. Cancelled by Start or "Poništi" in the menu.</summary>
+    private void MuteStartReminderToday()
+    {
+        StartReminderDismissed();
+        ClearReminderSnooze();
+        MutateSettings(s => s.StartReminderMutedDay = Store.DayKey(DateTime.Now));
+    }
+
+    /// <summary>"Poništi" in the menu — brings today's reminders back, but doesn't show the pop-up
+    /// right away. If the app was restarted meanwhile, today's slot isn't marked as done, so
+    /// without StartReminderDismissed the reminder would pop up on the very next tick.</summary>
+    public void UnmuteStartReminder()
+    {
+        StartReminderDismissed();
+        MutateSettings(s => s.StartReminderMutedDay = "");
+    }
+
+    public bool IsStartReminderMutedToday => IsStartReminderMuted(DateTime.Now);
+
+    private bool IsStartReminderMuted(DateTime date) => Settings.StartReminderMutedDay == Store.DayKey(date);
+
+    private void ClearReminderSnooze()
+    {
+        _reminderSnoozedUntil = null;
+        _reminderSnoozeAway = false;
+    }
+
+    /// <summary>A snoozed reminder pops up at the set time or as soon as the user comes back to the
+    /// computer (unlock or wake after a lock/sleep during the snooze) — whichever comes first. If
+    /// the screen is locked then, it waits for the unlock.</summary>
+    private void CheckSnoozedReminder(DateTime now)
+    {
+        if (_reminderSnoozedUntil is not DateTime until) return;
+        // The snooze holds only for the day it was set on; tracking or reminders switched off
+        // cancel it.
+        if (IsTracking || IsStartReminderMuted(now) || Store.DayKey(now) != Store.DayKey(until)
+            || !(Settings.ShowStartupReminder || Settings.WorkdayStartEnabled))
+        {
+            ClearReminderSnooze();
+            return;
+        }
+        bool returned = _reminderSnoozeAway && !_session.IsLocked
+            && now >= (_reminderReturnNotBefore ?? DateTime.MinValue)
+            && IdleMonitor.IdleSeconds() < 5;
+        if (now < until && !returned) return;
+        if (_session.IsLocked || _prompt.IsVisible || _startupReminder.IsVisible) return;
+        ClearReminderSnooze();
+        if (IsSkippedWeekend(now) || IsAfterWorkday(now)) return;
+        if (Settings.SoundEnabled) SystemSounds.Asterisk.Play();
+        PresentStartReminder(now);
+    }
+
+    /// <summary>The latest time the snooze may reach: the end of the work day (auto-stop), and
+    /// without it midnight — after that the reminder doesn't pop up anyway.</summary>
+    private DateTime SnoozeLimit(DateTime now)
+    {
+        var midnight = now.Date.AddDays(1);
+        if (!Settings.AutoStopEnabled || !WorkdayBounded) return midnight;
+        return now.Date.AddMinutes(AutoStopMinuteOfDay);
+    }
+
+    /// <summary>The text next to "Ne prikazuj danas": "sljedeći put sutra u 08:30" (on Friday with
+    /// weekends skipped "u ponedjeljak"). Without the reminder at the set time tomorrow's pops up
+    /// at launch, so there's no time.</summary>
+    private string NextReminderNote(DateTime now)
+    {
+        var day = ReminderSnooze.NextReminderDay(now, Settings.SkipWeekendReminders);
+        string when = day == now.Date.AddDays(1) ? "sutra" : $"u {ReminderSnooze.WeekdayAccusative(day)}";
+        return WorkdayStart(day) is DateTime start ? $"sljedeći put {when} u {Fmt.Hhmm(start)}" : $"sljedeći put {when}";
     }
 
     // MARK: - Interrupted session
@@ -937,6 +1042,7 @@ public sealed class TrackerEngine : IDisposable
         var previousTick = _lastTickAt;
         _lastTickAt = now;
         PersistSession();
+        CheckSnoozedReminder(now);
         CheckWorkdayStart(now);
         RefreshStartReminderOptions(now);
         CheckForUpdateIfDue(now);
@@ -1452,7 +1558,26 @@ public sealed class TrackerEngine : IDisposable
         if (_session.IsLocked && _session.LockedAt is DateTime lockedAt
             && _lastTickAt is DateTime lastTick && lockedAt - lastTick > LockTickGap)
             _session.BackdateLock(lastTick);
+        if (_session.IsLocked && _reminderSnoozedUntil != null) _reminderSnoozeAway = true;
         Changed?.Invoke();
+    }
+
+    /// <summary>Sleep (lid closed) without a lock is leaving the computer too.</summary>
+    private void OnPowerChanged(bool suspending)
+    {
+        if (_marshal.IsHandleCreated && _marshal.InvokeRequired)
+            _marshal.BeginInvoke(new Action(() => ApplyPowerChange(suspending)));
+        else
+            ApplyPowerChange(suspending);
+    }
+
+    private void ApplyPowerChange(bool suspending)
+    {
+        if (suspending)
+        {
+            if (_reminderSnoozedUntil != null) _reminderSnoozeAway = true;
+        }
+        else _reminderReturnNotBefore = DateTime.Now.AddSeconds(5);
     }
 
     private void RaiseChanged() => Changed?.Invoke();

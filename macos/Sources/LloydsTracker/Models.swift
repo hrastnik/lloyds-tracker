@@ -66,6 +66,9 @@ struct AppSettings: Codable, Equatable {
     /// Verzija za koju je pop-up o novoj verziji već prikazan — javlja se jednom po verziji,
     /// a dalje samo u meniju.
     var updateNotifiedVersion: String = ""
+    /// Dan (dayKey) za koji je u podsjetniku kliknuto "Ne prikazuj danas" — tog dana ne
+    /// iskače nijedan podsjetnik na početak dana, ni nakon restarta. Prazno = nije utišan.
+    var startReminderMutedDay: String = ""
 
     init() {}
 
@@ -94,6 +97,48 @@ struct AppSettings: Codable, Equatable {
         skipWeekendReminders = try c.decodeIfPresent(Bool.self, forKey: .skipWeekendReminders) ?? d.skipWeekendReminders
         updateCheckEnabled = try c.decodeIfPresent(Bool.self, forKey: .updateCheckEnabled) ?? d.updateCheckEnabled
         updateNotifiedVersion = try c.decodeIfPresent(String.self, forKey: .updateNotifiedVersion) ?? d.updateNotifiedVersion
+        startReminderMutedDay = try c.decodeIfPresent(String.self, forKey: .startReminderMutedDay) ?? d.startReminderMutedDay
+    }
+}
+
+// MARK: - Odgoda podsjetnika
+
+/// "Podsjeti za …" i "Ne prikazuj danas" u podsjetniku na početak dana.
+enum ReminderSnooze {
+    /// Odgoda se bira u koracima od 30 min.
+    static let step: TimeInterval = 30 * 60
+    /// Zadana odgoda je 1 h.
+    static let defaultSteps = 2
+
+    /// Koliko koraka stane tako da podsjetnik iskoči prije `limit` (kraj radnog dana ili
+    /// ponoć) — u `limit` ili kasnije više ne bi iskočio. 0 = odgoda se ne nudi.
+    static func maxSteps(now: Date, limit: Date) -> Int {
+        let remaining = limit.timeIntervalSince(now)
+        guard remaining > step else { return 0 }
+        return Int((remaining / step).rounded(.up)) - 1
+    }
+
+    /// "30 min", "1 h", "1,5 h", "2 h" …
+    static func label(steps: Int) -> String {
+        let minutes = steps * 30
+        if minutes < 60 { return "\(minutes) min" }
+        return minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60),5 h"
+    }
+
+    /// Prvi idući dan u kojem se podsjetnik opet prikazuje — sutra, a uz "Preskoči vikende"
+    /// prvi idući radni dan (u petak to je ponedjeljak).
+    static func nextReminderDay(after now: Date, skipWeekends: Bool, calendar: Calendar = .current) -> Date {
+        var day = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now))!
+        while skipWeekends, [1, 7].contains(calendar.component(.weekday, from: day)) {
+            day = calendar.date(byAdding: .day, value: 1, to: day)!
+        }
+        return day
+    }
+
+    /// Dan u tjednu u akuzativu, za "sljedeći put u ponedjeljak".
+    static func weekdayAccusative(_ date: Date, calendar: Calendar = .current) -> String {
+        let names = ["nedjelju", "ponedjeljak", "utorak", "srijedu", "četvrtak", "petak", "subotu"]
+        return names[calendar.component(.weekday, from: date) - 1]
     }
 }
 

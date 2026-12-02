@@ -248,6 +248,21 @@ button.yellow:disabled {{ background: alpha({yellow}, 0.35); }}
 /* Strelice ‹ › uz Start u podsjetniku (pomiču početak za jedan interval). */
 button.step {{ padding: 8px 10px; font-size: 15px; }}
 button.step:disabled {{ color: alpha({black}, 0.5); }}
+/* Podsjeti za … u podsjetniku — isti oblik kao Start, ali siv, sa sivim strelicama. */
+button.snooze {{
+    background: alpha(#ffffff, 0.04); background-image: none;
+    color: alpha(#ffffff, 0.88); font-weight: 600;
+    border: 1px solid alpha(#ffffff, 0.18); border-radius: 8px; padding: 8px 14px;
+}}
+button.snooze:hover {{ background: alpha(#ffffff, 0.08); }}
+button.snooze-step {{
+    background: alpha(#ffffff, 0.08); background-image: none;
+    color: alpha(#ffffff, 0.8); font-weight: bold;
+    border: none; border-radius: 8px; padding: 8px 10px; font-size: 15px;
+}}
+button.snooze-step:hover {{ background: alpha(#ffffff, 0.12); }}
+button.snooze-step:disabled {{ background: alpha(#ffffff, 0.04); color: alpha(#ffffff, 0.3); }}
+.snooze-note {{ color: alpha({gray}, 0.65); font-size: 11px; }}
 button.outline {{
     background: transparent; background-image: none;
     color: {gray};
@@ -274,6 +289,8 @@ button.link {{
     text-decoration: underline;
 }}
 button.link:hover {{ color: {yellow}; }}
+/* Ne prikazuj danas u podsjetniku — veći i deblji od običnog linka, bez lijevog uvlačenja. */
+button.link.mute {{ font-size: 12px; font-weight: 600; padding: 4px 0; }}
 button.skip {{
     background: transparent; background-image: none;
     color: {gray}; font-size: 11px; font-weight: 600;

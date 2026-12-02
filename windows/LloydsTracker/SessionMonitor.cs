@@ -2,8 +2,9 @@ using Microsoft.Win32;
 
 namespace LloydsTracker;
 
-/// <summary>Tracks whether the workstation is locked, via SystemEvents.SessionSwitch.
-/// Windows equivalent of the macOS screenIsLocked / screenIsUnlocked notifications.</summary>
+/// <summary>Tracks whether the workstation is locked, via SystemEvents.SessionSwitch, and reports
+/// sleep / wake via SystemEvents.PowerModeChanged. Windows equivalent of the macOS screenIsLocked /
+/// screenIsUnlocked and NSWorkspace willSleep / didWake notifications.</summary>
 internal sealed class SessionMonitor : IDisposable
 {
     public bool IsLocked { get; private set; }
@@ -12,9 +13,20 @@ internal sealed class SessionMonitor : IDisposable
     /// <summary>Raised (on the UI thread) whenever the lock state changes.</summary>
     public event Action? Changed;
 
+    /// <summary>Raised (on a system thread — the engine marshals it) when the computer goes to
+    /// sleep (<c>true</c>) or wakes up (<c>false</c>).</summary>
+    public event Action<bool>? PowerChanged;
+
     public SessionMonitor()
     {
         SystemEvents.SessionSwitch += OnSessionSwitch;
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
+    }
+
+    private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.Suspend) PowerChanged?.Invoke(true);
+        else if (e.Mode == PowerModes.Resume) PowerChanged?.Invoke(false);
     }
 
     private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
@@ -48,5 +60,6 @@ internal sealed class SessionMonitor : IDisposable
     public void Dispose()
     {
         SystemEvents.SessionSwitch -= OnSessionSwitch;
+        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
     }
 }

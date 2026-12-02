@@ -363,6 +363,7 @@ impl SettingsWindow {
             sound_enabled: self.sound.is_active(),
             update_check_enabled: self.update_check.is_active(),
             // Ne prikazuje se u postavkama — pamti engine, pa se samo prenosi.
+            start_reminder_muted_day: self.app.engine.borrow().settings.start_reminder_muted_day.clone(),
             update_notified_version: self.app.engine.borrow().settings.update_notified_version.clone(),
             workday_start_backfill_enabled: self.workday_backfill.is_active(),
             workday_start_enabled: self.workday_enabled.is_active(),

@@ -151,8 +151,24 @@ Podsjetnik da se pokrene tracking javlja se na dva načina:
   Upaljeno prije početka radnog dana (npr. u 8:00 uz početak u 8:30) šuti i javi se tek u
   zadano vrijeme.
 - **U zadano vrijeme početka radnog dana** (default **8:30**) — isti pop-up iskoči u to
-  vrijeme, a ako je računalo tada spavalo, čim ga probudiš. Javlja se jednom dnevno;
-  *Kasnije* ga zatvara do sutra, a pokretanje dana iz menija ga također preskače.
+  vrijeme, a ako je računalo tada spavalo, čim ga probudiš. Javlja se jednom dnevno, a
+  pokretanje dana iz menija ga preskače.
+
+Ispod Starta su dva načina da se pop-up makne bez pokretanja dana:
+
+- **Podsjeti za 1 h** — odgoda; strelice ‹ › mijenjaju trajanje u koracima od 30 min, najviše
+  do kraja radnog dana (bez auto-stopa do ponoći). Pop-up se ponovno prikazuje u to vrijeme
+  ili, ako se u međuvremenu zaključa ekran ili računalo zaspi (zaklopljen laptop), čim se
+  korisnik vrati za računalo — što dođe prije. Spavanje se prepoznaje po rupi od barem
+  minute između tickova, a zaključan ekran preko DBusa (vidi *Odsutnost*). Esc (i zatvaranje prozora) znači isto.
+  Odgoda se pamti samo dok aplikacija radi, a ukida je Start, novi dan ili isključivanje oba podsjetnika. Kad do kraja
+  radnog dana ne stane ni 30 min, odgoda se ne nudi i Esc samo zatvara pop-up.
+- **Ne prikazuj danas** — do kraja dana ne iskače nijedan od ta dva podsjetnika, ni nakon
+  restarta aplikacije (`startReminderMutedDay` u `settings.json`). Uz link piše kad se
+  podsjetnik sljedeći put javlja (*sljedeći put sutra u 08:30*, u petak uz preskakanje
+  vikenda *u ponedjeljak*). Dok je dan utišan, meni u traci nad Startom nudi *Vrati današnji
+  podsjetnik*, koji vraća podsjetnike bez da pop-up odmah iskoči. Start iz
+  menija također poništava utišan dan.
 
 **Vikendom** (subota i nedjelja) se ne javlja nijedan od njih — opcija *Preskoči vikende*,
 default uključena. Tracking se i vikendom može pokrenuti ručno iz menija.
