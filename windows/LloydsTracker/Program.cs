@@ -6,7 +6,7 @@ namespace LloydsTracker;
 internal static class Program
 {
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
         // Single instance — a second launch just exits (the tray icon is already there).
         using var mutex = new Mutex(initiallyOwned: true, "LloydsTracker.SingleInstance.Mutex", out bool isNew);
@@ -24,7 +24,8 @@ internal static class Program
         Application.SetCompatibleTextRenderingDefault(false);
 
         // No main window / no taskbar entry — a tray-only app (like macOS LSUIElement).
-        Application.Run(new TrayApplicationContext());
+        bool atLogin = args.Contains(LaunchAtLogin.AutostartArg, StringComparer.OrdinalIgnoreCase);
+        Application.Run(new TrayApplicationContext(atLogin));
 
         GC.KeepAlive(mutex);
     }

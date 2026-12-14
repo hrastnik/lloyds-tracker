@@ -115,6 +115,11 @@ public sealed class TrackerEngine : IDisposable
         CurrentDayKey = Store.DayKey(DateTime.Now);
         Entries = Store.LoadDay(CurrentDayKey);
 
+        // The setting and the real autostart can drift apart (the .exe moved or a new version
+        // downloaded elsewhere, a copied settings.json, turned off in Task Manager) — so every
+        // launch brings the autostart in line with the setting.
+        LaunchAtLoginStatus = LaunchAtLogin.Sync(Settings.LaunchAtLogin);
+
         _ = _marshal.Handle; // force handle creation on the UI thread
         _session.Changed += OnSessionChanged;
         _session.PowerChanged += OnPowerChanged;

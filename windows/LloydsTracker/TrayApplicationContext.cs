@@ -1,4 +1,5 @@
 using System.Windows.Forms;
+using WinFormsTimer = System.Windows.Forms.Timer;
 
 namespace LloydsTracker;
 
@@ -15,7 +16,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private long _lastHidden;
 
-    public TrayApplicationContext()
+    /// <summary>Seconds after a launch at login when the tray icon is added again — see
+    /// <see cref="ReAddTrayIconAtLogin"/>.</summary>
+    private static readonly int[] TrayReAddAfter = { 5, 15, 30, 60, 120 };
+
+    /// <param name="atLogin">Started from the Run key (<c>--autostart</c>).</param>
+    public TrayApplicationContext(bool atLogin = false)
     {
         _engine = new TrackerEngine();
 
@@ -35,6 +41,36 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _engine.Changed += UpdateTray;
 
         UpdateTray();
+        if (atLogin) ReAddTrayIconAtLogin();
+    }
+
+    /// <summary>Right after login Explorer may still be busy and quietly refuse the icon
+    /// (Shell_NotifyIcon NIM_ADD times out). NotifyIcon ignores that result and from then on
+    /// only modifies an icon that doesn't exist — the app runs, but there's nothing in the tray
+    /// until Explorer restarts. So during the first two minutes after a login the icon is
+    /// removed and added again a few times (same icon, same spot — only a blink if it was
+    /// already there).</summary>
+    private void ReAddTrayIconAtLogin()
+    {
+        int step = 0;
+        var timer = new WinFormsTimer { Interval = TrayReAddAfter[0] * 1000 };
+        timer.Tick += (_, _) =>
+        {
+            // Not while the popover or the right-click menu is open — they hang off the icon.
+            if (!_popover.Visible && _tray.ContextMenuStrip is not { Visible: true })
+            {
+                _tray.Visible = false;
+                _tray.Visible = true;
+            }
+            if (++step >= TrayReAddAfter.Length)
+            {
+                timer.Stop();
+                timer.Dispose();
+                return;
+            }
+            timer.Interval = (TrayReAddAfter[step] - TrayReAddAfter[step - 1]) * 1000;
+        };
+        timer.Start();
     }
 
     private ContextMenuStrip BuildTrayMenu()

@@ -103,6 +103,11 @@ final class TrackerEngine: ObservableObject {
         currentDayKey = Store.dayKey(Date())
         entries = Store.loadDay(currentDayKey)
 
+        // Postavka i stvarno stanje autostarta mogu se razići (zamijenjen .app, prenesen
+        // `settings.json`, isključeno u System Settings) — zato se kod svakog pokretanja
+        // uskladi prema postavci.
+        syncLaunchAtLogin()
+
         let dnc = DistributedNotificationCenter.default()
         dnc.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
@@ -1348,10 +1353,34 @@ final class TrackerEngine: ObservableObject {
             } else {
                 try SMAppService.mainApp.unregister()
             }
-            launchAtLoginStatus = nil
+            launchAtLoginStatus = settings.launchAtLogin ? launchAtLoginApprovalStatus() : nil
         } catch {
             launchAtLoginStatus = "Greška: \(error.localizedDescription)"
         }
+    }
+
+    /// Kod pokretanja: registracija se zna izgubiti (nova verzija .app-a, ad-hoc potpis) ili
+    /// ostati iza isključene postavke — popravi se samo kad se razlikuje od postavke. Ako je
+    /// korisnik isključio aplikaciju u System Settings → Login Items, to je njegov izbor —
+    /// samo se javi u postavkama.
+    private func syncLaunchAtLogin() {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        let status = SMAppService.mainApp.status
+        if settings.launchAtLogin {
+            if status == .notRegistered || status == .notFound {
+                applyLaunchAtLogin()
+            } else {
+                launchAtLoginStatus = launchAtLoginApprovalStatus()
+            }
+        } else if status == .enabled || status == .requiresApproval {
+            applyLaunchAtLogin()
+        }
+    }
+
+    private func launchAtLoginApprovalStatus() -> String? {
+        SMAppService.mainApp.status == .requiresApproval
+            ? "macOS je isključio pokretanje — uključi Lloyds Tracker u System Settings → General → Login Items."
+            : nil
     }
 
     // MARK: - Pomoćno za UI

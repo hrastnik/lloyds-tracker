@@ -28,6 +28,29 @@ impl LaunchAtLogin {
         Self::desktop_path().exists()
     }
 
+    /// Kod svakog pokretanja: `Exec` drži putanju iz trenutka kad je opcija uključena — nakon
+    /// premještanja binaryja (npr. prvo pokrenut iz raspakiranog arhiva, pa instaliran u
+    /// `~/.local/bin`) pokazuje na stari file i desktop tiho ne pokrene ništa. Zato se
+    /// datoteka prepiše čim se `Exec` razlikuje (i obriše ako je postavka isključena).
+    /// Autostart isključen u postavkama desktopa (KDE `Hidden=true`, GNOME Tweaks
+    /// `X-GNOME-Autostart-enabled=false`) je korisnikov izbor — samo se javi.
+    pub fn sync(enabled: bool) -> Option<String> {
+        if !enabled {
+            return Self::is_enabled().then(|| Self::apply(false)).flatten();
+        }
+        let current = fs::read_to_string(Self::desktop_path()).ok();
+        let expected = std::env::current_exe().ok().map(|exe| format!("Exec={}", exe.display()));
+        let has = |line: &str| current.as_deref().is_some_and(|c| c.lines().any(|l| l.trim() == line));
+        if current.is_none() || expected.as_deref().is_some_and(|e| !has(e)) {
+            return Self::apply(true);
+        }
+        (has("Hidden=true") || has("X-GNOME-Autostart-enabled=false")).then(|| {
+            "Desktop je isključio pokretanje ove aplikacije (postavke autostarta). Isključi i \
+             ponovno uključi ovu opciju da ga vratiš."
+                .to_string()
+        })
+    }
+
     /// Primjenjuje željeno stanje. Vraća `None` kod uspjeha, ili poruku na hrvatskom za
     /// postavke (pandan macOS `launchAtLoginStatus`).
     pub fn apply(enabled: bool) -> Option<String> {

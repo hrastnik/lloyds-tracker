@@ -299,7 +299,10 @@ Traka → *Postavke…* — tri taba: **Promptanje**, **Radni dan**, **Sustav**.
 **Pokreni kod prijave** piše/briše `~/.config/autostart/lloyds-tracker.desktop` (XDG
 autostart, poštuju ga GNOME i KDE). `Exec` pokazuje na trenutno pokrenuti binary, pa radi i
 kad app nije instalirana u `~/.local/bin`. Kod pokretanja se stanje uskladi s postavkom —
-ako je `settings.json` prenesen s drugog računala, `.desktop` se sam napiše.
+ako je `settings.json` prenesen s drugog računala ili je binary premješten (`Exec` pokazuje
+na stari file), `.desktop` se sam (pre)napiše. Ako je autostart isključen u postavkama
+desktopa (KDE `Hidden=true`, GNOME Tweaks `X-GNOME-Autostart-enabled=false`), app to ne
+dira nego javi u postavkama; isključi/uključi opciju da ga vratiš.
 
 ## Podaci
 

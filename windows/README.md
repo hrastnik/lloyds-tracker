@@ -283,7 +283,16 @@ Tray → *Postavke…* — tri taba: **Promptanje**, **Radni dan**, **Sustav**.
 | Spoji susjedne unose istog naziva (toggle u *Pregled dana → Kronološki*) | uključeno |
 
 **Pokreni kod prijave** upisuje/briše vrijednost u
-`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (bez admin prava).
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (bez admin prava), s putanjom do
+`.exe`-a i argumentom `--autostart`. Kod svakog pokretanja se vrijednost uskladi s
+postavkom — ako je `.exe` premješten ili je nova verzija preuzeta na drugo mjesto (npr.
+`LloydsTracker (1).exe`), putanja se prepiše na trenutni `.exe`. Ako je app isključena u
+*Upravitelj zadataka → Aplikacije pri pokretanju*, to se ne dira nego javi u postavkama;
+ponovno uključivanje opcije u appu skida i to isključenje.
+
+Pokrenuta s `--autostart`, app prve dvije minute nakon prijave nekoliko puta ponovno doda
+ikonu u tray: Explorer je odmah nakon prijave zna odbiti (timeout), a `NotifyIcon` to
+ignorira — app bi radila bez ikone.
 
 ## Podaci
 

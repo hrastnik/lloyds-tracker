@@ -261,6 +261,11 @@ Status bar ikona → *Postavke…* — tri taba: **Promptanje**, **Radni dan**, 
 | Provjeravaj nove verzije | uključeno |
 | Spoji susjedne unose istog naziva (toggle u *Pregled dana → Kronološki*) | uključeno |
 
+**Pokreni kod prijave** registrira app preko `SMAppService.mainApp`. Kod pokretanja se
+stanje uskladi s postavkom — ako se registracija izgubila (npr. nova verzija `.app`-a), app
+se ponovno registrira. Ako je isključena u *System Settings → General → Login Items*, app
+to ne dira nego javi u postavkama.
+
 ## Podaci
 
 Sve je lokalno, u čitljivom JSON formatu:

@@ -190,11 +190,9 @@ impl TrackerEngine {
         let history = Store::load_history();
 
         // Postavke i stvarno stanje autostarta mogu se razići (prenesen `settings.json`,
-        // obrisan `.desktop`, prvo pokretanje na novom računalu) — zato se kod svakog
-        // pokretanja uskladi prema postavci.
-        let launch_at_login_status = (settings.launch_at_login != LaunchAtLogin::is_enabled())
-            .then(|| LaunchAtLogin::apply(settings.launch_at_login))
-            .flatten();
+        // obrisan `.desktop`, premješten binary, isključeno u desktopu, prvo pokretanje na
+        // novom računalu) — zato se kod svakog pokretanja uskladi prema postavci.
+        let launch_at_login_status = LaunchAtLogin::sync(settings.launch_at_login);
 
         TrackerEngine {
             is_tracking: false,
