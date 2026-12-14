@@ -73,7 +73,7 @@ Isto kao macOS i Windows verzija:
    - *Odgodi 5 min* — snooze (samo floating stil)
 3. **Zapiši sada** — ručni prompt kad god treba (npr. kod prebacivanja na drugi projekt).
 4. **Pauziraj** (15/30/60 min ili do nastavka) — vrijeme se bilježi kao pauza.
-5. **Završi dan** → pregled dana (grupirano/kronološki), *Kopiraj pregled* ili *Export CSV*.
+5. **Završi dan** → pregled dana (grupirano/kronološki), *Kopiraj pregled*, *Kopiraj AI prompt* ili *Export CSV*.
 
 Pop-upi se pojavljuju **s fade-inom**, a tipkovnicu preuzimaju ~0.9 s nakon toga — prompt koji
 iskoči dok pišeš u drugoj aplikaciji tako ne presretne ostatak rečenice (ni ne pregazi
@@ -267,17 +267,28 @@ Pauza i odsutnost se ne pamte — nakon gašenja se nastavlja kao rad.
 
 Jednom dnevno (prvi put ~15 s nakon pokretanja) aplikacija pita GitHub za zadnji release
 (`api.github.com/repos/hrastnik/lloyds-tracker/releases/latest`). Ako je objavljena novija
-verzija od pokrenute, javi se **jednom po verziji** pop-upom (*Preuzmi* / *Kasnije*), a na vrhu
-menija u traci ostaje stavka `Nova verzija X · Preuzmi` koja otvara release stranicu u
-pregledniku. Aplikacija **ništa ne skida ni ne instalira sama**: novi `.tar.gz` se preuzme i
-instalira ručno (`install.sh`). Pop-up ne iskače preko prompta, podsjetnika ni upozorenja
-(čeka da se maknu) ni na zaključan ekran. Ako provjera ne uspije (nema mreže), ponavlja se za
-sat. Isključuje se u *Postavke → Sustav → Provjeravaj nove verzije*; tamo je i trenutna
-verzija i gumb *Provjeri sada*.
+verzija od pokrenute, javi se **jednom po verziji** pop-upom (*Ažuriraj* / *Kasnije*), a na vrhu
+menija u traci ostaje stavka `Nova verzija X · Ažuriraj`. Pop-up ne iskače preko prompta,
+podsjetnika ni upozorenja (čeka da se maknu) ni na zaključan ekran. Ako provjera ne uspije
+(nema mreže), ponavlja se za sat. Isključuje se u *Postavke → Sustav → Provjeravaj nove
+verzije*; tamo je i trenutna verzija, gumb *Provjeri sada* i, dok je novija verzija poznata,
+*Ažuriraj na X*.
+
+**Ažuriraj** (`update.rs`, `Updater`) na pomoćnom threadu preuzme
+`lloyds-tracker-linux-x86_64.tar.gz` iz releasea, provjeri veličinu i SHA-256 (GitHub
+`digest`, `ring`), raspakira ga (`tar`) u privremeni folder pokraj binaryja i novi
+`lloyds-tracker` preimenuje preko pokrenutog (Linux to dopušta i dok radi). Ikona i `.desktop`
+ostaju, pa `install.sh` ne treba. Zatim se app ugasi, a mala `sh` skripta pričeka da izađe i
+pokrene novu verziju — tek tad, jer GTK aplikacija je jedinstvena i ranije pokretanje bi samo
+probudilo staru. Nova verzija dobije `LLOYDS_TRACKER_AFTER_UPDATE=1` (GTK odbija nepoznate
+argumente), nastavi tracking i u promptu za propušteno kaže „Aplikacija je ažurirana”. Folder
+s binaryjem mora biti zapisiv (`~/.local/bin` iz `install.sh` jest); ako nešto ne uspije,
+pop-up, meni i postavke pokažu razlog, a isti gumb (*Preuzmi ručno*) otvara release
+stranicu. Bez klika se ništa ne instalira.
 
 ## Postavke
 
-Traka → *Postavke…* — tri taba: **Promptanje**, **Radni dan**, **Sustav**.
+Traka → *Postavke…* — četiri taba: **Promptanje**, **Radni dan**, **Sustav**, **AI prompt**.
 
 | Postavka | Default |
 |---|---|
@@ -295,6 +306,16 @@ Traka → *Postavke…* — tri taba: **Promptanje**, **Radni dan**, **Sustav**.
 | Podsjetnik kod pokretanja (pop-up) | uključeno |
 | Provjeravaj nove verzije (GitHub, jednom dnevno) | uključeno |
 | Spoji susjedne unose istog naziva (toggle u *Pregled dana → Kronološki*) | uključeno |
+| AI prompt (za *Kopiraj AI prompt* u pregledu dana) | zadani prompt |
+
+**AI prompt** (zadnji tab) je tekst koji gumb *Kopiraj AI prompt* u pregledu dana kopira u
+clipboard — za AI agenta (npr. Claude Code) koji iz njega upiše dan u Productive. Zadani prompt
+je općenit za sve u Lloyds Digitalu: pristup Productiveu, postupak (provjeri što je već
+upisano, prije upisa pitaj sve nejasno, na kraju poruka za PM-a), pravila upisa i PM-ovi. Na
+dno (*Moje napomene*) svatko dopiše svoj tim, projekte i stalna mapiranja. Oznake se kod
+kopiranja zamijene podacima prikazanog dana: `{dan}` (ponedjeljak), `{datum}` (14.12.2026.) i
+`{datoteka}` (putanja do JSON-a tog dana — agent unose čita iz njega). U `settings.json` je pod
+`aiPrompt`; prazno znači zadani prompt, pa *Vrati zadani prompt* samo obriše vlastiti tekst.
 
 **Pokreni kod prijave** piše/briše `~/.config/autostart/lloyds-tracker.desktop` (XDG
 autostart, poštuju ga GNOME i KDE). `Exec` pokazuje na trenutno pokrenuti binary, pa radi i
@@ -338,7 +359,7 @@ linux/src/
 ├── settings_window.rs  # postavke (3 taba)
 ├── startup_reminder.rs # pop-up podsjetnik (pokretanje + početak radnog dana)
 ├── auto_stop.rs        # upozorenje 1 min prije auto-stopa + produženja
-├── update.rs           # provjera nove verzije (GitHub API, ureq + rustls)
+├── update.rs           # provjera nove verzije i Ažuriraj (GitHub API, ureq + rustls)
 ├── update_popup.rs     # pop-up "Nova verzija" (jednom po verziji)
 ├── idle.rs             # DBus: Mutter IdleMonitor / ScreenSaver
 ├── session.rs          # DBus: zaključan ekran (GNOME / freedesktop / logind)
@@ -370,6 +391,7 @@ linux/src/
 | SwiftUI `DatePicker(.hourAndMinute)` | dva `SpinButton`-a (sat + minuta) |
 | `.help(…)` tooltip | `set_tooltip_text` |
 | `UpdateChecker.swift` (`URLSession`) | `update.rs` (`ureq` na pomoćnom threadu, rezultat kanalom na GTK thread) |
+| `Updater.swift` (`ditto`, `codesign`, `sh` zamjena `.app`-a) | `update.rs` → `Updater` (`tar`, `rename` preko binaryja, `sh` ga pokrene nakon izlaza) |
 | `UpdatePopup.swift` | `update_popup.rs` |
 | `NSWorkspace.open(url)` | `gio::AppInfo::launch_default_for_uri` |
 

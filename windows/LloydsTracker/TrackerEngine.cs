@@ -27,6 +27,8 @@ public sealed class TrackerEngine : IDisposable
     public AvailableUpdate? AvailableUpdate { get; private set; }
     /// <summary>Outcome of the last new-version check, shown in the settings.</summary>
     public string? UpdateStatus { get; private set; }
+    /// <summary>"Ažuriraj": downloading / restarting / failed (pop-up, menu, settings).</summary>
+    public UpdateInstallState UpdateInstall { get; private set; } = UpdateInstallState.Idle;
     public AppSettings Settings { get; private set; }
 
     /// <summary>Fired (UI thread) whenever state changes; the tray/popover re-read state.</summary>
@@ -104,6 +106,8 @@ public sealed class TrackerEngine : IDisposable
     /// of the day opens it on the day just closed — yesterday after a final prompt left overnight,
     /// not today's empty day).</summary>
     public Action<DateTime> OpenSummary { get; set; } = _ => { };
+    /// <summary>Quits the app (the tray context's Quit) — after an update has started the new version.</summary>
+    public Action QuitApp { get; set; } = () => { };
 
     public double Interval => Settings.IntervalMinutes * 60.0;
     public bool IsPromptVisible => _prompt.IsVisible;
@@ -905,7 +909,8 @@ public sealed class TrackerEngine : IDisposable
         // The work hours are still on — tracking goes on.
         _workdayReminderDayKey = CurrentDayKey;
         NextPromptAt = AlignedNextPrompt(now);
-        PromptPastBlocks(now, $"Računalo je bilo ugašeno — tracking se nastavlja. Na čemu si radio od {Fmt.Hhmm(_lastCovered)}?");
+        string reason = Updater.LaunchedAfterUpdate ? "Aplikacija je ažurirana" : "Računalo je bilo ugašeno";
+        PromptPastBlocks(now, $"{reason} — tracking se nastavlja. Na čemu si radio od {Fmt.Hhmm(_lastCovered)}?");
         RaiseChanged();
     }
 
@@ -1021,10 +1026,46 @@ public sealed class TrackerEngine : IDisposable
             || _startupReminder.IsVisible || _autoStopWarning.IsVisible) return;
         _pendingUpdatePopup = null;
         MutateSettings(s => s.UpdateNotifiedVersion = update.Version);
-        _updatePopup.Show(update, UpdateChecker.CurrentVersion ?? "", onDownload: OpenUpdatePage);
+        _updatePopup.Show(update, UpdateChecker.CurrentVersion ?? "", this);
     }
 
-    /// <summary>The new version's release page (from the menu and from the pop-up).</summary>
+    /// <summary>"Ažuriraj": downloads the new version, swaps it in, starts it and quits (tracking
+    /// resumes in the new instance through RestoreSession). After a failure the same button
+    /// leads to the manual download page.</summary>
+    public async void InstallUpdate()
+    {
+        if (AvailableUpdate is not { } update || UpdateInstall.IsBusy) return;
+        if (UpdateInstall.IsFailed)
+        {
+            OpenUpdatePage();
+            return;
+        }
+        UpdateInstall = new UpdateInstallState(UpdateInstallKind.Downloading);
+        RaiseChanged();
+        // Created on the UI thread, so reports arrive on it.
+        var progress = new Progress<double>(fraction =>
+        {
+            if (_disposed || UpdateInstall.Kind != UpdateInstallKind.Downloading) return;
+            UpdateInstall = new UpdateInstallState(UpdateInstallKind.Downloading, fraction);
+            RaiseChanged();
+        });
+        try
+        {
+            await Updater.InstallAsync(update, progress);
+            UpdateInstall = new UpdateInstallState(UpdateInstallKind.Installing);
+            RaiseChanged();
+            PersistSession();
+            QuitApp();
+        }
+        catch (Exception ex)
+        {
+            if (_disposed) return;
+            UpdateInstall = new UpdateInstallState(UpdateInstallKind.Failed, Message: Updater.Message(ex));
+            RaiseChanged();
+        }
+    }
+
+    /// <summary>The new version's release page — the manual download when updating fails.</summary>
     public void OpenUpdatePage()
     {
         string url = AvailableUpdate?.Url ?? UpdateChecker.LatestReleasePage;

@@ -231,6 +231,12 @@ progressbar.accent > trough > progress {{
 .section-label {{
     font-weight: 900; font-size: 10px; letter-spacing: 1.5px; color: {gray};
 }}
+/* Editor AI prompta u postavkama — tamno polje s tankim rubom, monospace. */
+.prompt-editor {{ border: 1px solid alpha(#ffffff, 0.12); border-radius: 6px; }}
+.prompt-editor textview, .prompt-editor textview text {{
+    background-color: alpha(#ffffff, 0.04); color: #ffffff;
+    font-family: monospace; font-size: 11px;
+}}
 .brand-square {{ background-color: {yellow}; }}
 .dot-on {{ background-color: {yellow}; border-radius: 999px; }}
 .dot-off {{ background-color: alpha({gray}, 0.5); border-radius: 999px; }}

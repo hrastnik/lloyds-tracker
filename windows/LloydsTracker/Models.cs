@@ -61,6 +61,13 @@ internal static class PromptStyleExtensions
 /// macOS encoder's sortedKeys output.</summary>
 public sealed class AppSettings
 {
+    /// <summary>Template for "Kopiraj AI prompt" in the day overview (with placeholders
+    /// <c>{datum}</c>, <c>{datoteka}</c>…). Empty = the default prompt
+    /// (<see cref="AIPrompt.DefaultTemplate"/>), so improvements to the default reach those
+    /// who never changed it.</summary>
+    [JsonPropertyName("aiPrompt")]
+    public string AiPrompt { get; set; } = "";
+
     /// <summary>Automatic stop of tracking at a set time of day — so tracking never stays
     /// on overnight. A minute before, a warning pops up offering a same-day extension.</summary>
     [JsonPropertyName("autoStopEnabled")]
@@ -517,4 +524,98 @@ internal static class Summarize
 
     private static DateTime Max(DateTime a, DateTime b) => a >= b ? a : b;
     private static DateTime Min(DateTime a, DateTime b) => a <= b ? a : b;
+}
+
+// MARK: - AI prompt
+
+/// <summary>"Kopiraj AI prompt" in the day overview: the template from settings with its
+/// placeholders replaced by the shown day's data — for an AI agent (e.g. Claude Code) that
+/// logs the day in Productive from it. Same template and placeholders on all three ports.</summary>
+internal static class AIPrompt
+{
+    public static readonly string DefaultTemplate = string.Join("\n", new[]
+    {
+        "Upiši moj radni dan u Productive: {dan}, {datum}",
+        "",
+        "Radim u Lloyds Digitalu. Sate službeno vodimo u Productiveu, a tijekom dana ih bilježim u Lloyds Trackeru. Tvoj zadatak je prebaciti taj dan iz trackera u Productive na odgovarajuće projekte, servise i taskove.",
+        "",
+        "PODACI IZ TRACKERA",
+        "Unosi za taj dan su u JSON datoteci: {datoteka}",
+        "Svaki unos ima start i end (ISO 8601 u UTC-u, pretvori ih u lokalno vrijeme), text (opis) i kind (work = rad, pause = pauza).",
+        "",
+        "PRISTUP PRODUCTIVEU",
+        "Koristi Productive MCP konektor ako ga imaš. Ako ga nemaš, traži od mene Personal API token i reci mi kako do njega:",
+        "1. Otvori https://app.productive.io/16706-lloyds-digital/settings/api-integrations",
+        "2. Klikni „Generate new token”, upiši ime (npr. „Lloyds Tracker”) i odaberi „Read / Write” (s „Read only” se sati ne mogu upisati).",
+        "3. Klikni „Generate” i kopiraj token ikonom za kopiranje pokraj njega.",
+        "API: https://api.productive.io/api/v2, organizacija 16706. Token nikamo ne zapisuj. Na koga se upisuje, saznaj iz Productivea (trenutni korisnik).",
+        "",
+        "POSTUPAK",
+        "1. Pogledaj što je za taj dan već upisano i ništa ne dupliciraj.",
+        "2. Pogledaj na kojim sam projektima i koji su budžeti otvoreni. Mjesečni budžeti (npr. Maintenance) svaki mjesec dobiju nove ID-eve, pa ih traži po imenu.",
+        "3. Složi plan upisa. Prije ikakvog upisa me pitaj sve što ti nije jasno: nejasan opis, projekt koji ne nalaziš, dva moguća servisa. Uz svako pitanje napiši svoj prijedlog, da mogu samo odgovoriti „ok”.",
+        "4. Kad potvrdim, upiši prvo jedan unos i provjeri ga, pa onda ostale.",
+        "5. Na kraju provjeri zbroj dana.",
+        "6. Javi mi kratko što je upisano (projekt, servis, task, trajanje). Ako ima stavki u koje ni ja nisam siguran, napiši mi kratku poruku za PM-a koju mogu poslati na Slack. Poruka neka bude kratka, bez stvari koje se podrazumijevaju.",
+        "",
+        "PRAVILA UPISA",
+        "- Radni dan je 7 h. Kraći dan dopuni Raznim, a na duljem prvo skrati Razno. Dan s putovanjem upiši cijeli, kakav jest. Državni praznik se ne upisuje.",
+        "- Sve što taj dan ide na isti servis i task spoji u jedan unos, a opise spoji u bilješku. Upisuje se samo trajanje, bez vremena početka i kraja.",
+        "- Ne upisuju se pauze, kavica, marenda ni „Ništa”.",
+        "- Razno, mailovi, poruke, organizacija i ispunjavanje Productivea idu na interni servis mog tima. Ako ne znaš koji je to, pitaj.",
+        "- Sastanci idu na servis za sastanke ili vođenje projekta tog budžeta, a rad na razvojni servis.",
+        "- Interni rad koji nije vezan uz klijenta (procesi, alati, edukacija, pomoć kolegi) ide na interne servise tima.",
+        "- Novi potencijalni klijent ili priprema za sastanak bez projekta ide na interni servis za sastanke s klijentima. Ime klijenta stavi u bilješku, da se može prebaciti.",
+        "- Sigurnosni incident ili pad servera koji nije vezan uz jednog klijenta upiši interno, uz napomenu u bilješci.",
+        "- Ako servis odbije upis (zaključan, ugašen, task obavezan), probaj najbliži servis istog budžeta (npr. razvojni servis s taskom „Meetings”) i zabilježi to za poruku PM-u.",
+        "- Zatvoren budžet ne preusmjeravaj na drugog klijenta; javi PM-u.",
+        "- Ako nisam član projekta, napiši mi kratku poruku za PM-a tog projekta da me doda na projekt (ime projekta i zašto mi treba). Ako ne znaš tko je PM, poruka ide Dori.",
+        "- Odobrene unose ne mijenjaj. Ako na odobrenom danu fali stvarni rad, dodaj ga povrh (dan smije preći 7 h) i javi PM-u.",
+        "- Unose koje je PM obrisao ne vraćaj, to je namjerno.",
+        "- Ako je {datum} danas, upiši samo ono što je u trackeru.",
+        "",
+        "PM-OVI",
+        "- Dora, Marko Angelovski i Marjan Pijak: PM-ovi. Otvaraju budžete, dodaju ljude na projekte, odobravaju sate i znaju sami ispraviti i odobriti dan.",
+        "- Vedrana Ružić: PM, uglavnom za legacy projekte.",
+        "Pitanja o budžetu ili servisu idu PM-u tog projekta. Ako ne znaš tko je to, pitaj Doru. Nove mjesečne budžete PM-ovi otvaraju sami, to ne treba spominjati.",
+        "",
+        "AKO TI DAM NOVO PRAVILO",
+        "Ako ti tijekom razgovora objasnim gdje nešto ide (npr. „X uvijek ide na projekt Y”), na kraju mi predloži kratku rečenicu koju mogu dopisati u ovaj prompt (Lloyds Tracker → Postavke → AI prompt), da drugi put ne moraš pitati.",
+        "",
+        "MOJE NAPOMENE",
+        "(Ovdje dopiši svoj tim, projekte i stalna mapiranja.)",
+    });
+
+    /// <summary>Placeholders with their description for the settings, in display order.</summary>
+    public static readonly (string Tag, string Info)[] Placeholders =
+    {
+        ("{dan}", "dan u tjednu, npr. „ponedjeljak”"),
+        ("{datum}", "datum, npr. „14.12.2026.”"),
+        ("{datoteka}", "putanja do JSON datoteke tog dana"),
+    };
+
+    /// <summary>The template in effect — the user's own from settings, or the default.</summary>
+    public static string Template(AppSettings settings)
+        => string.IsNullOrEmpty(settings.AiPrompt) ? DefaultTemplate : settings.AiPrompt;
+
+    /// <summary>Editor text → setting: the default (or empty) text is stored as "".
+    /// The TextBox works with CRLF, the setting (shared with macOS/Linux) with LF.</summary>
+    public static string Stored(string text)
+    {
+        text = text.Replace("\r\n", "\n");
+        return text == DefaultTemplate ? "" : text;
+    }
+
+    /// <summary>The filled-in prompt.</summary>
+    public static string Render(string template, DateTime date, string file)
+    {
+        string title = Fmt.DayTitle(date); // "ponedjeljak, 14.12.2026."
+        int comma = title.IndexOf(", ", StringComparison.Ordinal);
+        string day = comma >= 0 ? title[..comma] : title;
+        string dateText = comma >= 0 ? title[(comma + 2)..] : title;
+        return template
+            .Replace("{dan}", day)
+            .Replace("{datum}", dateText)
+            .Replace("{datoteka}", file);
+    }
 }

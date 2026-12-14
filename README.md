@@ -8,7 +8,9 @@ otvara prompt ručno, kad god treba. Odgovori se spremaju
 lokalno kao JSON, a na kraju dana dobiješ grupirani pregled koji možeš kopirati ili
 exportati u CSV (kronološki pregled može spojiti susjedne unose istog naziva u jedan, a
 unosi se ispravljaju, brišu i dodaju izravno u njemu — klikom na red ili na nezabilježenu
-rupu između unosa). Ako
+rupu između unosa). *Kopiraj AI prompt* u istom pregledu kopira prompt iz postavki s
+datumom i putanjom do podataka tog dana — zalijepiš ga AI agentu (npr. Claude Code) i on upiše dan u
+Productive, a prije toga te pita sve što mu nije jasno. Ako
 zaboraviš isključiti, tracking se **sam zaustavlja** u zadano vrijeme (default 16:00) —
 minutu prije iskoči upozorenje s opcijom produženja samo za taj dan. Prompt koji je
 prenoćio (laptop zatvoren bez odgovora) ne razvuče period u novi dan — odreže se na to
@@ -28,7 +30,10 @@ sam nastavlja i odmah pita za propušteno; upališ li ga nakon kraja radnog dana
 u vrijeme zaustavljanja i pita za blokove od zadnjeg zapisa.
 
 Jednom dnevno provjeri na GitHubu je li izašla **nova verzija**. Ako je, javi se jednom
-pop-upom, a poveznica za preuzimanje ostaje u meniju. Ništa ne instalira samo.
+pop-upom, a gumb **Ažuriraj** ostaje u meniju. Klik preuzme novu verziju, provjeri je
+(veličina i SHA-256 iz releasea), zamijeni postojeću aplikaciju na istom mjestu i pod istim
+imenom te je ponovno pokrene — tracking se nastavlja. Bez klika se ništa ne instalira; ako
+ažuriranje ne uspije, isti gumb vodi na ručno preuzimanje s GitHuba.
 
 Tri nativne verzije, isti JSON format podataka:
 
@@ -115,7 +120,11 @@ cd macos && ./build.sh && cp -r dist/LloydsTracker.app /Applications/
 Aplikacije (na sva tri sustava) jednom dnevno pitaju GitHub API za zadnji release
 (`/repos/hrastnik/lloyds-tracker/releases/latest`) i uspoređuju ga sa svojom verzijom —
 zato release mora biti objavljen (ne draft) i tag mora biti `vX.Y.Z`. Repo je javan, pa
-provjera i preuzimanje rade bez GitHub logina.
+provjera i preuzimanje rade bez GitHub logina. *Ažuriraj* traži u releaseu datoteke točno
+ovih imena: `LloydsTracker.exe`, `LloydsTracker-macOS-arm64.zip` i
+`lloyds-tracker-linux-x86_64.tar.gz` (kako ih imenuje `release.yml`) — release bez njih
+nudi samo ručno preuzimanje. Ažuriranje jednim klikom postoji od verzije 1.11.0; na nju se
+s ranijih verzija prelazi još jednom ručno.
 
 ## Podaci
 

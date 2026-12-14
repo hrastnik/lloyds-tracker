@@ -34,6 +34,8 @@ internal sealed class SummaryForm : Form
     /// <see cref="LayoutContent"/>, pa promjena u engineu ne prekida tipkanje.</summary>
     private EntryEditor? _editor;
     private FlatButton _copyButton = null!;
+    private FlatButton _promptButton = null!;
+    private bool _promptCopied;
     private FlatButton _groupedTab = null!;
     private FlatButton _chronoTab = null!;
     private FlatButton _mergeToggle = null!;
@@ -230,13 +232,22 @@ internal sealed class SummaryForm : Form
         _copyButton.Click += (_, _) => CopyOverview();
         _footer.Controls.Add(_copyButton);
 
-        var csv = new FlatButton { Text = "Export CSV…", TextColor = Palette.Yellow, Fill = Palette.Yellow.With(0.12), BorderColor = Palette.Yellow.With(0.5), BorderWidth = 1, CornerRadius = 6, Font = Brand.Ui(9f, FontStyle.Bold), BackColor = Palette.Black, Size = new Size(Brand.S(120), Brand.S(28)), Location = new Point(Brand.S(160), Brand.S(12)) };
+        // The template from settings with this day's data — for an AI agent that logs it in
+        // Productive.
+        _promptButton = new FlatButton { Text = "Kopiraj AI prompt", TextColor = Palette.Yellow, Fill = Palette.Yellow.With(0.12), BorderColor = Palette.Yellow.With(0.5), BorderWidth = 1, CornerRadius = 6, Font = Brand.Ui(9f, FontStyle.Bold), BackColor = Palette.Black, Size = new Size(Brand.S(140), Brand.S(28)), Location = new Point(Brand.S(160), Brand.S(12)) };
+        _promptButton.Click += (_, _) => CopyAiPrompt();
+        _tips.SetToolTip(_promptButton, "Prompt iz Postavke → AI prompt, s podacima ovog dana");
+        _footer.Controls.Add(_promptButton);
+
+        var csv = new FlatButton { Text = "Export CSV…", TextColor = Palette.Yellow, Fill = Palette.Yellow.With(0.12), BorderColor = Palette.Yellow.With(0.5), BorderWidth = 1, CornerRadius = 6, Font = Brand.Ui(9f, FontStyle.Bold), BackColor = Palette.Black, Size = new Size(Brand.S(120), Brand.S(28)), Location = new Point(Brand.S(308), Brand.S(12)) };
         csv.Click += (_, _) => ExportCsv();
         _footer.Controls.Add(csv);
 
-        var folder = new FlatButton { Text = "Otvori folder s podacima", TextColor = Palette.Gray, Font = Brand.Ui(9f), BackColor = Palette.Black, Size = new Size(Brand.S(180), Brand.S(28)), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+        // Short, so that next to three buttons it still fits the narrowest window (520).
+        var folder = new FlatButton { Text = "Folder", TextColor = Palette.Gray, Font = Brand.Ui(9f), BackColor = Palette.Black, Size = new Size(Brand.S(70), Brand.S(28)), Anchor = AnchorStyles.Top | AnchorStyles.Right };
         folder.Location = new Point(ClientSize.Width - Brand.S(12) - folder.Width, Brand.S(12));
         folder.Click += (_, _) => OpenDataFolder();
+        _tips.SetToolTip(folder, "Otvori folder s podacima");
         _footer.Controls.Add(folder);
     }
 
@@ -492,6 +503,19 @@ internal sealed class SummaryForm : Form
         _copyButton.Text = "Kopirano ✓";
         var t = new System.Windows.Forms.Timer { Interval = 2000 };
         t.Tick += (_, _) => { t.Stop(); t.Dispose(); _copied = false; if (!_copyButton.IsDisposed) _copyButton.Text = "Kopiraj pregled"; };
+        t.Start();
+    }
+
+    private void CopyAiPrompt()
+    {
+        string text = AIPrompt.Render(AIPrompt.Template(_engine.Settings), ShownDate, Store.DayPath(DayKey));
+        // CRLF, so the lines survive a paste into any Windows app (Notepad, old consoles).
+        try { Clipboard.SetText(text.Replace("\n", "\r\n")); } catch { /* clipboard can be transiently locked */ }
+        if (_promptCopied) return;
+        _promptCopied = true;
+        _promptButton.Text = "Kopirano ✓";
+        var t = new System.Windows.Forms.Timer { Interval = 2000 };
+        t.Tick += (_, _) => { t.Stop(); t.Dispose(); _promptCopied = false; if (!_promptButton.IsDisposed) _promptButton.Text = "Kopiraj AI prompt"; };
         t.Start();
     }
 

@@ -12,13 +12,13 @@ internal sealed class UpdatePopupController
 
     public bool IsVisible => _form is { IsDisposed: false };
 
-    public void Show(AvailableUpdate update, string currentVersion, Action onDownload)
+    /// <summary>The pop-up stays open while the update runs — it shows the progress, and after
+    /// a failure the message and the manual download.</summary>
+    public void Show(AvailableUpdate update, string currentVersion, TrackerEngine engine)
     {
         if (IsVisible) return;
         FocusReturn.Remember();
-        var form = new UpdatePopupForm(update, currentVersion,
-            onDownload: () => { Close(); onDownload(); },
-            onDismiss: Close);
+        var form = new UpdatePopupForm(update, currentVersion, engine, onDismiss: Close);
         _form = form;
         form.FormClosed += (_, _) => { if (_form == form) _form = null; };
         form.Appear();
@@ -33,13 +33,17 @@ internal sealed class UpdatePopupController
 
 internal sealed class UpdatePopupForm : Form
 {
-    private readonly Action _onDownload;
+    private readonly TrackerEngine _engine;
     private readonly Action _onDismiss;
+    private readonly string _currentVersion;
+    private Label _body = null!;
+    private FlatButton _download = null!;
 
-    public UpdatePopupForm(AvailableUpdate update, string currentVersion, Action onDownload, Action onDismiss)
+    public UpdatePopupForm(AvailableUpdate update, string currentVersion, TrackerEngine engine, Action onDismiss)
     {
-        _onDownload = onDownload;
+        _engine = engine;
         _onDismiss = onDismiss;
+        _currentVersion = currentVersion;
 
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -52,6 +56,31 @@ internal sealed class UpdatePopupForm : Form
         Build(update, currentVersion);
         // Like isMovableByWindowBackground on macOS.
         FormDrag.Enable(this, this);
+        _engine.Changed += OnEngineChanged;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _engine.Changed -= OnEngineChanged;
+        base.Dispose(disposing);
+    }
+
+    private string BodyText()
+        => _engine.UpdateInstall.IsFailed
+            ? $"Ažuriranje nije uspjelo: {_engine.UpdateInstall.Message} Novu verziju možeš preuzeti ručno s GitHuba."
+            : $"Imaš verziju {_currentVersion}. Ažuriraj preuzima novu verziju, zamijeni postojeću i ponovno pokrene aplikaciju — tracking se nastavlja. Gumb ostaje i u meniju.";
+
+    /// <summary>Progress / failure: the button label and the text follow the engine. The body
+    /// height is fixed at build time to fit the longer of the two texts.</summary>
+    private void OnEngineChanged()
+    {
+        if (IsDisposed) return;
+        var state = _engine.UpdateInstall;
+        _download.Text = state.IsBusy || state.IsFailed ? state.ButtonLabel : "↓  " + state.ButtonLabel;
+        _download.Enabled = !state.IsBusy;
+        _download.Invalidate();
+        _body.Text = BodyText();
+        _body.ForeColor = state.IsFailed ? Color.Orange : Palette.Gray;
     }
 
     private void Build(AvailableUpdate update, string currentVersion)
@@ -74,16 +103,19 @@ internal sealed class UpdatePopupForm : Form
         Controls.Add(title);
         y += title.Height + Brand.S(6);
 
-        string bodyText = $"Imaš verziju {currentVersion}. Novu preuzmi s GitHuba i zamijeni postojeću aplikaciju. Poveznica ostaje i u meniju.";
-        var body = new Label { AutoSize = false, Text = bodyText, Font = Brand.Ui(9f), ForeColor = Palette.Gray, BackColor = Palette.Black, Location = new Point(pad, y), Width = innerW };
-        body.Height = TextRenderer.MeasureText(body.Text, body.Font, new Size(innerW, int.MaxValue), TextFormatFlags.WordBreak).Height + Brand.S(2);
+        var body = new Label { AutoSize = false, Text = BodyText(), Font = Brand.Ui(9f), ForeColor = Palette.Gray, BackColor = Palette.Black, Location = new Point(pad, y), Width = innerW };
+        // Room for a failure message too (it's longer), so the pop-up never has to grow.
+        int Measure(string text) => TextRenderer.MeasureText(text, body.Font, new Size(innerW, int.MaxValue), TextFormatFlags.WordBreak).Height;
+        body.Height = Math.Max(Measure(body.Text), Measure("Ažuriranje nije uspjelo: Preuzeta datoteka se ne poklapa s releaseom (SHA-256). Novu verziju možeš preuzeti ručno s GitHuba.")) + Brand.S(2);
         Controls.Add(body);
+        _body = body;
         y += body.Height + Brand.S(16);
 
         // The arrow stands in for the macOS arrow.down.circle.fill symbol.
-        var download = new FlatButton { Focusable = false, Text = "↓  Preuzmi", Fill = Palette.Yellow, TextColor = Palette.Black, Font = Brand.Ui(10f, FontStyle.Bold), CornerRadius = 10, BackColor = Palette.Black, Size = new Size(innerW - Brand.S(96), Brand.S(40)), Location = new Point(pad, y) };
-        download.Click += (_, _) => _onDownload();
+        var download = new FlatButton { Focusable = false, Text = "↓  Ažuriraj", Fill = Palette.Yellow, TextColor = Palette.Black, Font = Brand.Ui(10f, FontStyle.Bold), CornerRadius = 10, BackColor = Palette.Black, Size = new Size(innerW - Brand.S(96), Brand.S(40)), Location = new Point(pad, y) };
+        download.Click += (_, _) => _engine.InstallUpdate();
         Controls.Add(download);
+        _download = download;
 
         var later = new FlatButton { Focusable = false, Text = "Kasnije", TextColor = Palette.Gray, BorderColor = Palette.White.OverBlack(0.2), BorderWidth = 1, CornerRadius = 10, Font = Brand.Ui(10f, FontStyle.Bold), BackColor = Palette.Black, Size = new Size(Brand.S(88), Brand.S(40)), Location = new Point(pad + innerW - Brand.S(88), y) };
         later.Click += (_, _) => _onDismiss();

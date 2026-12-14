@@ -136,6 +136,11 @@ fn d_empty() -> String { String::new() }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
+    /// Predložak za „Kopiraj AI prompt” u pregledu dana (s oznakama `{datum}`, `{datoteka}`…).
+    /// Prazno = zadani prompt (`AIPrompt::DEFAULT_TEMPLATE`), pa poboljšanja zadanog stignu
+    /// i onima koji ga nisu mijenjali.
+    #[serde(default = "d_empty")]
+    pub ai_prompt: String,
     /// Automatsko zaustavljanje trackinga u zadano vrijeme — da tracking ne ostane
     /// pokrenut preko noći. Minutu prije iskoči upozorenje s opcijom produženja.
     #[serde(default = "d_true")]
@@ -200,6 +205,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         AppSettings {
+            ai_prompt: d_empty(),
             auto_stop_enabled: d_true(),
             auto_stop_hour: d_auto_stop_hour(),
             auto_stop_minute: d_zero(),
@@ -664,6 +670,102 @@ impl Summarize {
     }
 }
 
+// MARK: - AI prompt
+
+/// „Kopiraj AI prompt” u pregledu dana: predložak iz postavki s oznakama zamijenjenim
+/// podacima prikazanog dana — za AI agenta (npr. Claude Code) koji iz toga upiše dan u
+/// Productive. Isti predložak i iste oznake na sva tri porta.
+pub struct AIPrompt;
+
+impl AIPrompt {
+    pub const DEFAULT_TEMPLATE: &'static str = concat!(
+        "Upiši moj radni dan u Productive: {dan}, {datum}\n",
+        "\n",
+        "Radim u Lloyds Digitalu. Sate službeno vodimo u Productiveu, a tijekom dana ih bilježim u Lloyds Trackeru. Tvoj zadatak je prebaciti taj dan iz trackera u Productive na odgovarajuće projekte, servise i taskove.\n",
+        "\n",
+        "PODACI IZ TRACKERA\n",
+        "Unosi za taj dan su u JSON datoteci: {datoteka}\n",
+        "Svaki unos ima start i end (ISO 8601 u UTC-u, pretvori ih u lokalno vrijeme), text (opis) i kind (work = rad, pause = pauza).\n",
+        "\n",
+        "PRISTUP PRODUCTIVEU\n",
+        "Koristi Productive MCP konektor ako ga imaš. Ako ga nemaš, traži od mene Personal API token i reci mi kako do njega:\n",
+        "1. Otvori https://app.productive.io/16706-lloyds-digital/settings/api-integrations\n",
+        "2. Klikni „Generate new token”, upiši ime (npr. „Lloyds Tracker”) i odaberi „Read / Write” (s „Read only” se sati ne mogu upisati).\n",
+        "3. Klikni „Generate” i kopiraj token ikonom za kopiranje pokraj njega.\n",
+        "API: https://api.productive.io/api/v2, organizacija 16706. Token nikamo ne zapisuj. Na koga se upisuje, saznaj iz Productivea (trenutni korisnik).\n",
+        "\n",
+        "POSTUPAK\n",
+        "1. Pogledaj što je za taj dan već upisano i ništa ne dupliciraj.\n",
+        "2. Pogledaj na kojim sam projektima i koji su budžeti otvoreni. Mjesečni budžeti (npr. Maintenance) svaki mjesec dobiju nove ID-eve, pa ih traži po imenu.\n",
+        "3. Složi plan upisa. Prije ikakvog upisa me pitaj sve što ti nije jasno: nejasan opis, projekt koji ne nalaziš, dva moguća servisa. Uz svako pitanje napiši svoj prijedlog, da mogu samo odgovoriti „ok”.\n",
+        "4. Kad potvrdim, upiši prvo jedan unos i provjeri ga, pa onda ostale.\n",
+        "5. Na kraju provjeri zbroj dana.\n",
+        "6. Javi mi kratko što je upisano (projekt, servis, task, trajanje). Ako ima stavki u koje ni ja nisam siguran, napiši mi kratku poruku za PM-a koju mogu poslati na Slack. Poruka neka bude kratka, bez stvari koje se podrazumijevaju.\n",
+        "\n",
+        "PRAVILA UPISA\n",
+        "- Radni dan je 7 h. Kraći dan dopuni Raznim, a na duljem prvo skrati Razno. Dan s putovanjem upiši cijeli, kakav jest. Državni praznik se ne upisuje.\n",
+        "- Sve što taj dan ide na isti servis i task spoji u jedan unos, a opise spoji u bilješku. Upisuje se samo trajanje, bez vremena početka i kraja.\n",
+        "- Ne upisuju se pauze, kavica, marenda ni „Ništa”.\n",
+        "- Razno, mailovi, poruke, organizacija i ispunjavanje Productivea idu na interni servis mog tima. Ako ne znaš koji je to, pitaj.\n",
+        "- Sastanci idu na servis za sastanke ili vođenje projekta tog budžeta, a rad na razvojni servis.\n",
+        "- Interni rad koji nije vezan uz klijenta (procesi, alati, edukacija, pomoć kolegi) ide na interne servise tima.\n",
+        "- Novi potencijalni klijent ili priprema za sastanak bez projekta ide na interni servis za sastanke s klijentima. Ime klijenta stavi u bilješku, da se može prebaciti.\n",
+        "- Sigurnosni incident ili pad servera koji nije vezan uz jednog klijenta upiši interno, uz napomenu u bilješci.\n",
+        "- Ako servis odbije upis (zaključan, ugašen, task obavezan), probaj najbliži servis istog budžeta (npr. razvojni servis s taskom „Meetings”) i zabilježi to za poruku PM-u.\n",
+        "- Zatvoren budžet ne preusmjeravaj na drugog klijenta; javi PM-u.\n",
+        "- Ako nisam član projekta, napiši mi kratku poruku za PM-a tog projekta da me doda na projekt (ime projekta i zašto mi treba). Ako ne znaš tko je PM, poruka ide Dori.\n",
+        "- Odobrene unose ne mijenjaj. Ako na odobrenom danu fali stvarni rad, dodaj ga povrh (dan smije preći 7 h) i javi PM-u.\n",
+        "- Unose koje je PM obrisao ne vraćaj, to je namjerno.\n",
+        "- Ako je {datum} danas, upiši samo ono što je u trackeru.\n",
+        "\n",
+        "PM-OVI\n",
+        "- Dora, Marko Angelovski i Marjan Pijak: PM-ovi. Otvaraju budžete, dodaju ljude na projekte, odobravaju sate i znaju sami ispraviti i odobriti dan.\n",
+        "- Vedrana Ružić: PM, uglavnom za legacy projekte.\n",
+        "Pitanja o budžetu ili servisu idu PM-u tog projekta. Ako ne znaš tko je to, pitaj Doru. Nove mjesečne budžete PM-ovi otvaraju sami, to ne treba spominjati.\n",
+        "\n",
+        "AKO TI DAM NOVO PRAVILO\n",
+        "Ako ti tijekom razgovora objasnim gdje nešto ide (npr. „X uvijek ide na projekt Y”), na kraju mi predloži kratku rečenicu koju mogu dopisati u ovaj prompt (Lloyds Tracker → Postavke → AI prompt), da drugi put ne moraš pitati.\n",
+        "\n",
+        "MOJE NAPOMENE\n",
+        "(Ovdje dopiši svoj tim, projekte i stalna mapiranja.)",
+    );
+
+    /// Oznake s opisom za postavke, redom kojim se prikazuju.
+    pub const PLACEHOLDERS: [(&'static str, &'static str); 3] = [
+        ("{dan}", "dan u tjednu, npr. „ponedjeljak”"),
+        ("{datum}", "datum, npr. „14.12.2026.”"),
+        ("{datoteka}", "putanja do JSON datoteke tog dana"),
+    ];
+
+    /// Predložak koji vrijedi — vlastiti iz postavki ili zadani.
+    pub fn template(settings: &AppSettings) -> &str {
+        if settings.ai_prompt.is_empty() {
+            Self::DEFAULT_TEMPLATE
+        } else {
+            &settings.ai_prompt
+        }
+    }
+
+    /// Tekst iz editora u postavku: zadani (ili prazan) tekst se sprema kao "".
+    pub fn stored(text: &str) -> String {
+        if text == Self::DEFAULT_TEMPLATE {
+            String::new()
+        } else {
+            text.to_string()
+        }
+    }
+
+    /// Popunjen prompt.
+    pub fn render(template: &str, date: DateTime<Local>, file: &str) -> String {
+        let title = Fmt::day_title(date); // "ponedjeljak, 14.12.2026."
+        let (day, date_text) = title.split_once(", ").unwrap_or((&title, &title));
+        template
+            .replace("{dan}", day)
+            .replace("{datum}", date_text)
+            .replace("{datoteka}", file)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -709,6 +811,18 @@ mod tests {
         assert_eq!(ReminderSnooze::next_reminder_day(date(4), false), date(5));
         assert_eq!(ReminderSnooze::weekday_accusative(Weekday::Mon), "ponedjeljak");
         assert_eq!(ReminderSnooze::weekday_accusative(Weekday::Wed), "srijedu");
+    }
+
+    #[test]
+    fn ai_prompt_fills_placeholders() {
+        let day = at(8, 0);
+        let out = AIPrompt::render("{dan}|{datum}|{datoteka}", day, "/x/d.json");
+        let title = Fmt::day_title(day);
+        let (name, date) = title.split_once(", ").unwrap();
+        assert_eq!(out, format!("{name}|{date}|/x/d.json"));
+        // Zadani tekst se sprema kao "", pa stari i novi settings.json daju isti predložak.
+        assert_eq!(AIPrompt::stored(AIPrompt::DEFAULT_TEMPLATE), "");
+        assert_eq!(AIPrompt::template(&AppSettings::default()), AIPrompt::DEFAULT_TEMPLATE);
     }
 
     #[test]

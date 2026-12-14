@@ -9,8 +9,15 @@ internal static class Program
     private static void Main(string[] args)
     {
         // Single instance — a second launch just exits (the tray icon is already there).
+        // Started by an update (Updater), the new version waits for the old one to exit.
         using var mutex = new Mutex(initiallyOwned: true, "LloydsTracker.SingleInstance.Mutex", out bool isNew);
+        if (!isNew && args.Contains(Updater.AfterUpdateArg, StringComparer.OrdinalIgnoreCase))
+        {
+            try { isNew = mutex.WaitOne(TimeSpan.FromSeconds(30)); }
+            catch (AbandonedMutexException) { isNew = true; } // the old one exited without releasing it
+        }
         if (!isNew) return;
+        Updater.CleanUpOldVersion();
 
         // System-DPI aware: render at the primary monitor's scale factor so the UI stays
         // crisp on high-DPI displays. The forms lay out in fixed 96-DPI pixels and scale

@@ -9,13 +9,25 @@ namespace LloydsTracker;
 /// <summary>A new version published on GitHub.</summary>
 /// <param name="Version">Version without the "v" (tag <c>v1.7.0</c> → "1.7.0").</param>
 /// <param name="Url">Release page with the .zip / .exe / .tar.gz to download.</param>
-public sealed record AvailableUpdate(string Version, string Url);
+/// <param name="Asset">This system's file in the release — the app updates itself from it
+/// (<see cref="Updater"/>). null = the release doesn't have it, only the manual download
+/// from the page is left.</param>
+public sealed record AvailableUpdate(string Version, string Url, UpdateAsset? Asset = null);
+
+/// <summary>A file in a GitHub release: where it's downloaded from and what proves it
+/// arrived whole.</summary>
+/// <param name="Sha256">Lowercase hex (GitHub <c>digest</c> "sha256:…"); null if the API
+/// doesn't return it.</param>
+public sealed record UpdateAsset(string Url, long Size, string? Sha256);
 
 /// <summary>New-version check through the GitHub API (latest release) — mirrors the macOS
-/// UpdateChecker. It only notifies: nothing gets downloaded or installed, the user downloads
-/// from the release page.</summary>
+/// UpdateChecker. With "Ažuriraj" the <see cref="Updater"/> downloads this system's file and
+/// replaces the app.</summary>
 internal static class UpdateChecker
 {
+    /// <summary>The Windows file's name in the release (see .github/workflows/release.yml).</summary>
+    public const string AssetName = "LloydsTracker.exe";
+
     public const string LatestReleaseApi = "https://api.github.com/repos/hrastnik/lloyds-tracker/releases/latest";
     /// <summary>If the response has no <c>html_url</c>, link to the latest release.</summary>
     public const string LatestReleasePage = "https://github.com/hrastnik/lloyds-tracker/releases/latest";
@@ -74,8 +86,30 @@ internal static class UpdateChecker
             && urlElement.GetString() is { Length: > 0 } htmlUrl)
             url = htmlUrl;
 
-        return new AvailableUpdate(version, url);
+        UpdateAsset? asset = null;
+        if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var a in assets.EnumerateArray())
+            {
+                if (a.ValueKind != JsonValueKind.Object
+                    || !a.TryGetProperty("name", out var name) || name.GetString() != AssetName
+                    || !a.TryGetProperty("browser_download_url", out var download) || download.GetString() is not { Length: > 0 } downloadUrl
+                    || !a.TryGetProperty("size", out var size) || !size.TryGetInt64(out long bytes))
+                    continue;
+                string? digest = a.TryGetProperty("digest", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
+                asset = new UpdateAsset(downloadUrl, bytes, Sha256FromDigest(digest));
+                break;
+            }
+        }
+
+        return new AvailableUpdate(version, url, asset);
     }
+
+    /// <summary>"sha256:ab12…" → "ab12…"; another algorithm (or nothing) → null.</summary>
+    public static string? Sha256FromDigest(string? digest)
+        => digest != null && digest.StartsWith("sha256:", StringComparison.Ordinal)
+            ? digest["sha256:".Length..].ToLowerInvariant()
+            : null;
 
     /// <summary>Compares number by number ("1.10.0" is newer than "1.9.2"); a missing part is 0.</summary>
     public static bool IsNewer(string a, string than)

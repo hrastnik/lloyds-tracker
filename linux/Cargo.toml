@@ -28,6 +28,8 @@ async-channel = "2"
 # Provjera nove verzije (GitHub API, jednom dnevno). Blocking klijent na zasebnom threadu;
 # rustls umjesto OpenSSL-a da build ne traži libssl-dev (CI ima samo libgtk-4-dev).
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+# SHA-256 preuzete nove verzije (Ažuriraj). Već je u buildu preko rustls-a.
+ring = "0.17"
 
 chrono = "0.4"
 serde = { version = "1", features = ["derive"] }

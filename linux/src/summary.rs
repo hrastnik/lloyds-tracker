@@ -9,7 +9,7 @@ use gtk4::{
 };
 
 use crate::entry_edit::{EditTarget, EntryEditor};
-use crate::models::{ChronoRow, Entry, EntryKind, Summarize, TimelineItem};
+use crate::models::{AIPrompt, ChronoRow, Entry, EntryKind, Summarize, TimelineItem};
 use crate::store::Store;
 use crate::theme::Fmt;
 use crate::ui;
@@ -173,12 +173,29 @@ impl SummaryWindow {
                 }
             })
         };
+        // Predložak iz postavki s podacima ovog dana — za AI agenta koji ga upiše u
+        // Productive. Gumb sam sebi pokaže "Kopirano ✓", pa ga closure dobije kao argument.
+        let prompt_button = Button::with_label("Kopiraj AI prompt");
+        prompt_button.add_css_class("pill");
+        prompt_button.set_tooltip_text(Some("Prompt iz Postavke → AI prompt, s podacima ovog dana"));
+        {
+            let me = Rc::downgrade(&summary);
+            prompt_button.connect_clicked(move |button| {
+                if let Some(me) = me.upgrade() {
+                    me.copy_ai_prompt(button);
+                }
+            });
+        }
         footer.append(&copy_button);
+        footer.append(&prompt_button);
         footer.append(&export_button);
         footer.append(&ui::spacer());
-        footer.append(&ui::button("Otvori folder s podacima", &["link"], || {
+        // Kratko, da uz tri gumba stane i u uski prozor.
+        let folder_button = ui::button("Folder", &["link"], || {
             open_data_folder();
-        }));
+        });
+        folder_button.set_tooltip_text(Some("Otvori folder s podacima"));
+        footer.append(&folder_button);
         ui::pad(&footer, 12);
         root.append(&footer);
 
@@ -603,6 +620,20 @@ impl SummaryWindow {
     fn copy(&self) {
         let text = Summarize::clipboard_text(self.date(), &self.entries());
         self.window.clipboard().set_text(&text);
+    }
+
+    fn copy_ai_prompt(&self, button: &Button) {
+        let template = AIPrompt::template(&self.app.engine.borrow().settings).to_string();
+        let file = Store::day_path(&self.day_key()).display().to_string();
+        let text = AIPrompt::render(&template, self.date(), &file);
+        self.window.clipboard().set_text(&text);
+        button.set_label("Kopirano ✓");
+        let weak = button.downgrade();
+        gtk4::glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
+            if let Some(button) = weak.upgrade() {
+                button.set_label("Kopiraj AI prompt");
+            }
+        });
     }
 
     fn export_csv(&self) {

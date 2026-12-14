@@ -37,7 +37,7 @@ use crate::settings_window::SettingsWindow;
 use crate::startup_reminder::StartupReminder;
 use crate::summary::{SummaryDay, SummaryWindow};
 use crate::tray::{LloydsTray, TrayCommand, TraySnapshot};
-use crate::update::UpdateChecker;
+use crate::update::{AvailableUpdate, UpdateChecker, Updater};
 use crate::update_popup::UpdatePopup;
 
 const APP_ID: &str = "com.lloydsdigital.LloydsTracker";
@@ -229,8 +229,8 @@ impl App {
                     old.close();
                 }
                 let me = self.clone();
-                let on_download = move || me.clone().mutate(|engine| engine.open_update_page());
-                let window = UpdatePopup::new(&self.gtk, &update, &current_version, on_download);
+                let on_install = move || me.clone().mutate(|engine| engine.install_update());
+                let window = UpdatePopup::new(&self.gtk, &update, &current_version, on_install);
                 *self.update_popup.borrow_mut() = Some(window);
             }
             Effect::CloseUpdatePopup => {
@@ -239,6 +239,8 @@ impl App {
                 }
             }
             Effect::OpenUpdatePage(url) => UpdateChecker::open_page(&url),
+            Effect::InstallUpdate(update) => self.install_update(update),
+            Effect::Quit => self.gtk.quit(),
             Effect::OpenSummary(day) => self.open_summary(Some(day)),
             Effect::PlaySound => sound::play_prompt_sound(),
         }
@@ -263,6 +265,40 @@ impl App {
                 eprintln!("Provjera nove verzije nije uspjela: {error}");
             }
             app.mutate(move |engine| engine.on_update_checked(result));
+        });
+    }
+
+    /// Preuzimanje blokira, pa ide na zaseban thread; napredak i ishod se kanalom vraćaju
+    /// na GTK thread i ulaze u engine kroz `mutate` (kao provjera nove verzije).
+    fn install_update(self: &Rc<Self>, update: AvailableUpdate) {
+        enum Message {
+            Progress(f64),
+            Done(Result<(), String>),
+        }
+        let (tx, rx) = async_channel::unbounded();
+        std::thread::spawn(move || {
+            let progress_tx = tx.clone();
+            let result = Updater::install(&update, move |fraction| {
+                let _ = progress_tx.send_blocking(Message::Progress(fraction));
+            });
+            let _ = tx.send_blocking(Message::Done(result));
+        });
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            while let Ok(message) = rx.recv().await {
+                match message {
+                    Message::Progress(fraction) => {
+                        app.clone().mutate(move |engine| engine.on_update_progress(fraction));
+                    }
+                    Message::Done(result) => {
+                        if let Err(error) = &result {
+                            eprintln!("Ažuriranje nije uspjelo: {error}");
+                        }
+                        app.clone().mutate(move |engine| engine.on_update_installed(result));
+                        break;
+                    }
+                }
+            }
         });
     }
 
@@ -309,6 +345,14 @@ impl App {
                 *self.summary.borrow_mut() = None;
             }
         }
+        let popup = self.update_popup.borrow().clone();
+        if let Some(window) = popup {
+            if window.is_visible() {
+                window.refresh(&self.engine.borrow().update_install);
+            } else {
+                *self.update_popup.borrow_mut() = None;
+            }
+        }
         let settings = self.settings.borrow().clone();
         if let Some(window) = settings {
             if window.window().is_visible() {
@@ -345,7 +389,7 @@ impl App {
             TrayCommand::Stop => self.clone().mutate(|engine| engine.stop()),
             TrayCommand::OpenSummary => self.open_summary(None),
             TrayCommand::OpenSettings => self.open_settings(),
-            TrayCommand::OpenUpdatePage => self.clone().mutate(|engine| engine.open_update_page()),
+            TrayCommand::InstallUpdate => self.clone().mutate(|engine| engine.install_update()),
             TrayCommand::UnmuteStartReminder => self.clone().mutate(|engine| engine.unmute_start_reminder()),
             TrayCommand::Quit => self.gtk.quit(),
         }

@@ -55,20 +55,22 @@ struct MenuBarView: View {
         .padding(.vertical, 12)
     }
 
-    /// Obavijest o novoj verziji — otvara release stranicu (ništa se ne instalira samo).
+    /// Obavijest o novoj verziji — „Ažuriraj” preuzme i postavi novu verziju (meni ostaje
+    /// otvoren, pa se vidi napredak); nakon greške vodi na ručno preuzimanje.
     private func updateBanner(_ update: AvailableUpdate) -> some View {
         Button {
-            dismissMenu()
-            engine.openUpdatePage()
+            if engine.updateInstall.isFailed { dismissMenu() }
+            engine.installUpdate()
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: "arrow.down.circle.fill")
+                Image(systemName: engine.updateInstall.isFailed ? "exclamationmark.triangle.fill" : "arrow.down.circle.fill")
                     .font(.system(size: 12, weight: .bold))
-                Text("Nova verzija \(update.version)")
+                Text(engine.updateInstall.isFailed ? "Ažuriranje nije uspjelo" : "Nova verzija \(update.version)")
                     .font(.system(size: 12, weight: .semibold))
                 Spacer()
-                Text("Preuzmi")
+                Text(engine.updateInstall.buttonLabel)
                     .font(.system(size: 11, weight: .bold))
+                    .monospacedDigit()
             }
             .foregroundStyle(Color.lloydsBlack)
             .padding(.horizontal, 16)

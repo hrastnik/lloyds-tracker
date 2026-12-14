@@ -22,8 +22,8 @@ pub enum TrayCommand {
     Stop,
     OpenSummary,
     OpenSettings,
-    /// Release stranica nove verzije (ništa se ne instalira samo).
-    OpenUpdatePage,
+    /// „Ažuriraj” — preuzme i postavi novu verziju (nakon greške otvori release stranicu).
+    InstallUpdate,
     /// "Vrati današnji podsjetnik" — poništava "Ne prikazuj danas" (bez prikaza pop-upa).
     UnmuteStartReminder,
     Quit,
@@ -46,7 +46,7 @@ pub struct TraySnapshot {
     pub reminder_muted: bool,
     pub can_prompt_now: bool,
     pub awaiting_final_answer: bool,
-    /// Novija verzija na GitHubu (None = nema je).
+    /// Stavka nove verzije na vrhu menija (None = nema novije verzije).
     pub update: Option<String>,
 }
 
@@ -81,7 +81,15 @@ impl TraySnapshot {
             reminder_muted: engine.is_start_reminder_muted_today(),
             can_prompt_now: engine.can_prompt_now(),
             awaiting_final_answer: engine.awaiting_final_answer(),
-            update: engine.available_update.as_ref().map(|u| u.version.clone()),
+            update: engine.available_update.as_ref().map(|u| {
+                // Isti tekstovi kao traka u macOS popoveru.
+                let install = &engine.update_install;
+                if install.is_failed() {
+                    format!("Ažuriranje nije uspjelo · {}", install.button_label())
+                } else {
+                    format!("Nova verzija {} · {}", u.version, install.button_label())
+                }
+            }),
         }
     }
 }
@@ -197,9 +205,9 @@ impl ksni::Tray for LloydsTray {
         let s = &self.snapshot;
         let mut items: Vec<MenuItem<Self>> = Vec::new();
 
-        // Obavijest o novoj verziji — otvara release stranicu. Na vrhu, da se vidi.
-        if let Some(version) = &s.update {
-            items.push(action(format!("Nova verzija {version} · Preuzmi"), TrayCommand::OpenUpdatePage));
+        // Nova verzija — „Ažuriraj” je postavi i ponovno pokrene app. Na vrhu, da se vidi.
+        if let Some(text) = &s.update {
+            items.push(action(text.clone(), TrayCommand::InstallUpdate));
             items.push(MenuItem::Separator);
         }
 

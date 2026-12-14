@@ -3,8 +3,8 @@ using System.Windows.Forms;
 
 namespace LloydsTracker;
 
-/// <summary>Settings window — mirrors the SwiftUI SettingsView: the same three tabs
-/// (Promptanje / Radni dan / Sustav) with the same sections. One long list outgrew the
+/// <summary>Settings window — mirrors the SwiftUI SettingsView: the same four tabs
+/// (Promptanje / Radni dan / Sustav / AI prompt) with the same sections. One long list outgrew the
 /// screen height (worse here, since every dimension is DPI-scaled), so it's split into
 /// short pages; the window is sized to the tallest page and each page scrolls if needed.</summary>
 internal sealed class SettingsForm : Form
@@ -28,6 +28,12 @@ internal sealed class SettingsForm : Form
     private int _launchStatusHeight;
     private FlatButton _checkNow = null!;
     private Label _updateStatus = null!;
+    private FlatButton _installUpdate = null!;
+    private Label _installStatus = null!;
+    private Panel _aiPromptFrame = null!;
+    private TextBox _aiPromptBox = null!;
+    private Label _aiPromptStatus = null!;
+    private FlatButton _aiPromptReset = null!;
 
     private readonly List<FlatButton> _pills = new();
     private readonly List<Panel> _pages = new();
@@ -55,12 +61,16 @@ internal sealed class SettingsForm : Form
         AddPage(tabBar, tabsHeight, "Promptanje", () => { BuildPromptSection(); BuildHistorySection(); }, ref contentHeight);
         AddPage(tabBar, tabsHeight, "Radni dan", () => { BuildWorkdayStartSection(); BuildAutoStopSection(); BuildIdleSection(); }, ref contentHeight);
         AddPage(tabBar, tabsHeight, "Sustav", () => { BuildSystemSection(); BuildUpdateSection(); BuildDataSection(); }, ref contentHeight);
+        // Built with a short editor so it never decides the window height; the editor then
+        // grows into whatever the tallest page leaves (below).
+        AddPage(tabBar, tabsHeight, "AI prompt", BuildAiPromptSection, ref contentHeight);
 
         // Prozor ne smije prerasti ekran (svaki px je DPI-skaliran) — višak stranica scrolla.
         if (Screen.PrimaryScreen is Screen screen)
             contentHeight = Math.Max(Brand.S(200), Math.Min(contentHeight, screen.WorkingArea.Height - tabsHeight - Brand.S(60)));
         ClientSize = new Size(ClientSize.Width, tabsHeight + contentHeight);
         foreach (var page in _pages) page.Size = new Size(ClientSize.Width, contentHeight);
+        GrowAiPromptEditor(contentHeight);
         SelectTab(0);
 
         // The new-version status changes while the window is open ("Provjeravam…" → result).
@@ -312,7 +322,7 @@ internal sealed class SettingsForm : Form
             _engine.MutateSettings(s => s.UpdateCheckEnabled = v);
             UpdateCheckControls();
         });
-        Caption("Jednom dnevno provjeri na GitHubu je li izašla nova verzija. Ako je, javi se jednom pop-upom, a poveznica za preuzimanje ostaje u meniju. Ništa se ne instalira samo.");
+        Caption("Jednom dnevno provjeri na GitHubu je li izašla nova verzija. Ako je, javi se jednom pop-upom, a gumb „Ažuriraj” ostaje u meniju. Ažuriraj preuzme novu verziju, zamijeni postojeću i ponovno pokrene aplikaciju — tracking se nastavlja.");
         Gap(6);
 
         _checkNow = new FlatButton { Text = "Provjeri sada", CornerRadius = 6, Font = Brand.Ui(9f, FontStyle.Bold), BackColor = Palette.Black, Size = new Size(Brand.S(120), Brand.S(28)), Location = new Point(Brand.S(20), _y) };
@@ -325,6 +335,16 @@ internal sealed class SettingsForm : Form
         _stack.Controls.Add(_updateStatus);
         _y += Brand.S(32) + Brand.S(4);
 
+        // "Ažuriraj na X" — only while a newer version is known; its row is always reserved
+        // (the page layout is fixed), so nothing jumps when it appears.
+        _installUpdate = new FlatButton { CornerRadius = 6, Font = Brand.Ui(9f, FontStyle.Bold), BackColor = Palette.Black, TextColor = Palette.Black, Fill = Palette.Yellow, Size = new Size(Brand.S(160), Brand.S(28)), Location = new Point(Brand.S(20), _y) };
+        _installUpdate.Click += (_, _) => _engine.InstallUpdate();
+        _stack.Controls.Add(_installUpdate);
+        int installLeft = _installUpdate.Right + Brand.S(10);
+        _installStatus = new Label { AutoSize = false, ForeColor = Color.Orange, BackColor = Palette.Black, Font = Brand.Ui(8f), TextAlign = ContentAlignment.MiddleLeft, Location = new Point(installLeft, _y - Brand.S(2)), Size = new Size(ClientSize.Width - Brand.S(20) - installLeft, Brand.S(32)) };
+        _stack.Controls.Add(_installStatus);
+        _y += Brand.S(32) + Brand.S(4);
+
         UpdateCheckControls();
         Gap(8);
     }
@@ -332,7 +352,7 @@ internal sealed class SettingsForm : Form
     /// <summary>"Provjeri sada" follows the toggle, the status follows the engine.</summary>
     private void UpdateCheckControls()
     {
-        bool enabled = _engine.Settings.UpdateCheckEnabled;
+        bool enabled = _engine.Settings.UpdateCheckEnabled && !_engine.UpdateInstall.IsBusy;
         _checkNow.Enabled = enabled;
         _checkNow.TextColor = enabled ? Palette.Yellow : Palette.Gray.With(0.4);
         _checkNow.Fill = enabled ? Palette.Yellow.With(0.12) : Color.Transparent;
@@ -340,6 +360,15 @@ internal sealed class SettingsForm : Form
         _checkNow.BorderWidth = 1;
         _checkNow.Invalidate();
         _updateStatus.Text = _engine.UpdateStatus ?? "";
+
+        var install = _engine.UpdateInstall;
+        _installUpdate.Visible = _engine.AvailableUpdate != null;
+        _installUpdate.Text = _engine.AvailableUpdate is { } update && install.Kind == UpdateInstallKind.Idle
+            ? $"Ažuriraj na {update.Version}"
+            : install.ButtonLabel;
+        _installUpdate.Enabled = !install.IsBusy;
+        _installUpdate.Invalidate();
+        _installStatus.Text = install.IsFailed ? install.Message : "";
     }
 
     private void BuildDataSection()
@@ -357,6 +386,89 @@ internal sealed class SettingsForm : Form
         open.Click += (_, _) => SummaryForm.OpenDataFolder();
         _stack.Controls.Add(open);
         _y += open.Height + Brand.S(16);
+    }
+
+    /// <summary>Template for "Kopiraj AI prompt" in the day overview. The prompt is long, so
+    /// it has its own tab: the editor takes most of the height, the placeholders that get
+    /// replaced with the day's data are below it.</summary>
+    private void BuildAiPromptSection()
+    {
+        SectionHeader("AI PROMPT");
+        Caption("Gumb „Kopiraj AI prompt” u Pregledu dana kopira ovaj tekst s podacima prikazanog dana. Zalijepi ga AI agentu (npr. Claude Code) da upiše dan u Productive. Dopiši što god agent treba znati — tko je PM, gdje su tvoja pravila, kako želiš da te pita.");
+        Gap(4);
+
+        _aiPromptFrame = new Panel { BackColor = Palette.White.OverBlack(0.06), Padding = new Padding(Brand.S(6)), Location = new Point(Brand.S(20), _y), Size = new Size(ClientSize.Width - Brand.S(40), Brand.S(160)) };
+        _aiPromptBox = new TextBox
+        {
+            Multiline = true,
+            AcceptsReturn = true,
+            ScrollBars = ScrollBars.Vertical,
+            WordWrap = true,
+            BorderStyle = BorderStyle.None,
+            BackColor = Palette.White.OverBlack(0.06),
+            ForeColor = Palette.White,
+            Font = Brand.Mono(8.5f),
+            Dock = DockStyle.Fill,
+            // The setting (shared with macOS/Linux) uses LF, a TextBox only breaks on CRLF.
+            Text = AIPrompt.Template(_engine.Settings).Replace("\n", "\r\n"),
+        };
+        _aiPromptBox.TextChanged += (_, _) =>
+        {
+            _engine.MutateSettings(s => s.AiPrompt = AIPrompt.Stored(_aiPromptBox.Text));
+            UpdateAiPromptControls();
+        };
+        _aiPromptFrame.Controls.Add(_aiPromptBox);
+        _stack.Controls.Add(_aiPromptFrame);
+        _y += _aiPromptFrame.Height + Brand.S(16);
+
+        SectionHeader("OZNAKE");
+        foreach (var (tag, info) in AIPrompt.Placeholders)
+        {
+            var tagLabel = new Label { AutoSize = false, Text = tag, ForeColor = Palette.White, BackColor = Palette.Black, Font = Brand.Mono(8.5f), Location = new Point(Brand.S(20), _y), Size = new Size(Brand.S(90), Brand.S(20)), TextAlign = ContentAlignment.MiddleLeft };
+            var infoLabel = new Label { AutoSize = false, Text = info, ForeColor = Palette.Gray.OverBlack(0.7), BackColor = Palette.Black, Font = Brand.Ui(8f), Location = new Point(Brand.S(114), _y), Size = new Size(ClientSize.Width - Brand.S(20) - Brand.S(114), Brand.S(20)), TextAlign = ContentAlignment.MiddleLeft };
+            _stack.Controls.Add(tagLabel);
+            _stack.Controls.Add(infoLabel);
+            _y += Brand.S(22);
+        }
+        Gap(6);
+
+        _aiPromptReset = new FlatButton { Text = "Vrati zadani prompt", CornerRadius = 6, Font = Brand.Ui(9f, FontStyle.Bold), BackColor = Palette.Black, Size = new Size(Brand.S(160), Brand.S(28)), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+        _aiPromptReset.Location = new Point(ClientSize.Width - Brand.S(20) - _aiPromptReset.Width, _y);
+        _aiPromptReset.Click += (_, _) => _aiPromptBox.Text = AIPrompt.DefaultTemplate.Replace("\n", "\r\n");
+        _stack.Controls.Add(_aiPromptReset);
+
+        _aiPromptStatus = new Label { AutoSize = false, ForeColor = Palette.Gray.OverBlack(0.7), BackColor = Palette.Black, Font = Brand.Ui(8f), TextAlign = ContentAlignment.MiddleLeft, Location = new Point(Brand.S(20), _y), Size = new Size(_aiPromptReset.Left - Brand.S(30), Brand.S(28)) };
+        _stack.Controls.Add(_aiPromptStatus);
+        _y += Brand.S(28) + Brand.S(16);
+
+        UpdateAiPromptControls();
+    }
+
+    /// <summary>Stretch the editor so the AI prompt page fills the window height (set by the
+    /// tallest page); everything below the editor moves down with it.</summary>
+    private void GrowAiPromptEditor(int contentHeight)
+    {
+        var page = _aiPromptFrame.Parent!;
+        int bottom = page.Controls.Cast<Control>().Max(c => c.Bottom) + Brand.S(16);
+        int grow = Math.Max(0, contentHeight - Brand.S(8) - bottom);
+        if (grow == 0) return;
+        int editorBottom = _aiPromptFrame.Bottom;
+        foreach (Control c in page.Controls)
+            if (c.Top >= editorBottom) c.Top += grow;
+        _aiPromptFrame.Height += grow;
+    }
+
+    /// <summary>"Vrati zadani prompt" only when the user's own prompt is in use.</summary>
+    private void UpdateAiPromptControls()
+    {
+        bool custom = !string.IsNullOrEmpty(_engine.Settings.AiPrompt);
+        _aiPromptStatus.Text = custom ? "Koristi se tvoj prompt." : "Koristi se zadani prompt.";
+        _aiPromptReset.Enabled = custom;
+        _aiPromptReset.TextColor = custom ? Palette.Yellow : Palette.Gray.With(0.4);
+        _aiPromptReset.Fill = custom ? Palette.Yellow.With(0.12) : Color.Transparent;
+        _aiPromptReset.BorderColor = custom ? Palette.Yellow.With(0.5) : Palette.White.OverBlack(0.2);
+        _aiPromptReset.BorderWidth = 1;
+        _aiPromptReset.Invalidate();
     }
 
     // MARK: - Building blocks

@@ -830,6 +830,7 @@ dependencies = [
  "chrono",
  "gtk4",
  "ksni",
+ "ring",
  "serde",
  "serde_json",
  "ureq",

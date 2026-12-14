@@ -18,6 +18,8 @@ final class TrackerEngine: ObservableObject {
     @Published var availableUpdate: AvailableUpdate?
     /// Ishod zadnje provjere nove verzije, za prikaz u postavkama.
     @Published var updateStatus: String?
+    /// „Ažuriraj”: preuzimanje / ponovno pokretanje / greška (pop-up, meni, postavke).
+    @Published var updateInstall: UpdateInstallState = .idle
 
     @Published var settings: AppSettings {
         didSet {
@@ -878,9 +880,10 @@ final class TrackerEngine: ObservableObject {
         // Radno vrijeme još traje — tracking ide dalje.
         workdayReminderDayKey = currentDayKey
         nextPromptAt = alignedNextPrompt(after: now)
+        let reason = Updater.launchedAfterUpdate ? "Aplikacija je ažurirana" : "Računalo je bilo ugašeno"
         promptPastBlocks(
             now: now,
-            note: "Računalo je bilo ugašeno — tracking se nastavlja. Na čemu si radio od \(Fmt.hhmm(lastCovered))?"
+            note: "\(reason) — tracking se nastavlja. Na čemu si radio od \(Fmt.hhmm(lastCovered))?"
         )
     }
 
@@ -939,14 +942,40 @@ final class TrackerEngine: ObservableObject {
               !startupReminder.isVisible, !autoStopWarning.isVisible else { return }
         pendingUpdatePopup = nil
         settings.updateNotifiedVersion = update.version
-        updatePopup.show(update: update, currentVersion: UpdateChecker.currentVersion ?? "") { [weak self] in
-            self?.openUpdatePage()
-        }
+        updatePopup.show(update: update, currentVersion: UpdateChecker.currentVersion ?? "", engine: self)
     }
 
-    /// Release stranica nove verzije (s menija i iz pop-upa).
+    /// Release stranica nove verzije — ručno preuzimanje kad ažuriranje ne uspije.
     func openUpdatePage() {
         NSWorkspace.shared.open(availableUpdate?.url ?? UpdateChecker.latestReleasePage)
+    }
+
+    /// Gumb „Ažuriraj”: preuzme novu verziju, pokrene skriptu koja je postavi i ugasi app
+    /// (tracking se nakon ponovnog pokretanja nastavlja kroz `restoreSession`). Nakon greške
+    /// isti gumb vodi na stranicu za ručno preuzimanje.
+    func installUpdate() {
+        guard let update = availableUpdate, !updateInstall.isBusy else { return }
+        if case .failed = updateInstall {
+            openUpdatePage()
+            return
+        }
+        updateInstall = .downloading(0)
+        Task { @MainActor in
+            do {
+                // Engine živi koliko i app, pa jaka referenca ne smeta.
+                try await Updater.prepare(update) { fraction in
+                    Task { @MainActor in
+                        guard case .downloading = self.updateInstall else { return }
+                        self.updateInstall = .downloading(fraction)
+                    }
+                }
+                updateInstall = .installing
+                persistSession()
+                NSApp.terminate(nil)
+            } catch {
+                updateInstall = .failed(Updater.message(error))
+            }
+        }
     }
 
     // MARK: - Tick petlja

@@ -3,15 +3,19 @@ use std::rc::Rc;
 use gtk4::prelude::*;
 use gtk4::gdk::Key;
 use gtk4::glib::Propagation;
-use gtk4::{Align, Application, EventControllerKey, Window};
+use gtk4::{Align, Application, Button, EventControllerKey, Label, Window};
 
 use crate::ui;
-use crate::update::AvailableUpdate;
+use crate::update::{AvailableUpdate, UpdateInstallState};
 
 /// Pop-up koji jednom po verziji javi da je izašla nova verzija. Poslije toga obavijest
-/// ostaje samo u meniju u traci.
+/// ostaje samo u meniju u traci. Za vrijeme ažuriranja ostaje otvoren: pokazuje napredak,
+/// a nakon greške razlog i ručno preuzimanje (`refresh`).
 pub struct UpdatePopup {
     window: Window,
+    current_version: String,
+    body: Label,
+    install_button: Button,
 }
 
 impl UpdatePopup {
@@ -19,21 +23,15 @@ impl UpdatePopup {
         app: &Application,
         update: &AvailableUpdate,
         current_version: &str,
-        on_download: impl Fn() + 'static,
+        on_install: impl Fn() + 'static,
     ) -> Rc<Self> {
         let content = ui::vbox(16);
         content.append(&ui::brand_header(None));
 
         let intro = ui::vbox(6);
         intro.append(&ui::label(&format!("Nova verzija {}", update.version), &["big-title"]));
-        intro.append(&ui::wrapped(
-            &format!(
-                "Imaš verziju {current_version}. Novu preuzmi s GitHuba i zamijeni postojeću \
-                 aplikaciju. Poveznica ostaje i u meniju."
-            ),
-            &["muted"],
-            46,
-        ));
+        let body = ui::wrapped(&body_text(current_version, &UpdateInstallState::Idle), &["muted"], 46);
+        intro.append(&body);
         content.append(&intro);
 
         // Isti prozor kao podsjetnik kod pokretanja (bez okvira, brand kartica).
@@ -46,15 +44,9 @@ impl UpdatePopup {
         window.add_css_class("brand");
 
         let buttons = ui::hbox(10);
-        let download_button = {
-            let win = window.clone();
-            ui::button("Preuzmi", &["yellow"], move || {
-                win.close();
-                on_download();
-            })
-        };
-        download_button.set_hexpand(true);
-        buttons.append(&download_button);
+        let install_button = ui::button("Ažuriraj", &["yellow"], on_install);
+        install_button.set_hexpand(true);
+        buttons.append(&install_button);
 
         let later_button = {
             let win = window.clone();
@@ -85,10 +77,44 @@ impl UpdatePopup {
 
         window.set_child(Some(&content));
         ui::PanelFade::appear(&window);
-        Rc::new(UpdatePopup { window })
+        Rc::new(UpdatePopup { window, current_version: current_version.to_string(), body, install_button })
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.window.is_visible()
+    }
+
+    /// Prati stanje „Ažuriraj” iz enginea.
+    pub fn refresh(&self, install: &UpdateInstallState) {
+        let label = install.button_label();
+        if self.install_button.label().as_deref() != Some(label.as_str()) {
+            self.install_button.set_label(&label);
+        }
+        self.install_button.set_sensitive(!install.is_busy());
+        let text = body_text(&self.current_version, install);
+        if self.body.text() != text {
+            self.body.set_text(&text);
+        }
+        if install.is_failed() {
+            self.body.add_css_class("warn");
+        } else {
+            self.body.remove_css_class("warn");
+        }
     }
 
     pub fn close(&self) {
         self.window.close();
+    }
+}
+
+fn body_text(current_version: &str, install: &UpdateInstallState) -> String {
+    match install {
+        UpdateInstallState::Failed(reason) => format!(
+            "Ažuriranje nije uspjelo: {reason} Novu verziju možeš preuzeti ručno s GitHuba."
+        ),
+        _ => format!(
+            "Imaš verziju {current_version}. Ažuriraj preuzima novu verziju, zamijeni postojeću \
+             i ponovno pokrene aplikaciju — tracking se nastavlja. Gumb ostaje i u meniju."
+        ),
     }
 }

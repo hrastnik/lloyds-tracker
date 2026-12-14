@@ -26,6 +26,8 @@ struct SettingsView: View {
                 .tabItem { Label("Radni dan", systemImage: "clock.arrow.circlepath") }
             systemTab
                 .tabItem { Label("Sustav", systemImage: "gearshape") }
+            aiTab
+                .tabItem { Label("AI prompt", systemImage: "sparkles") }
         }
         .frame(width: 480, height: fittedHeight)
         .tint(Color.lloydsYellow)
@@ -117,14 +119,28 @@ struct SettingsView: View {
             Section("Nova verzija") {
                 LabeledContent("Trenutna verzija", value: UpdateChecker.currentVersion ?? "nepoznata")
                 Toggle("Provjeravaj nove verzije", isOn: $engine.settings.updateCheckEnabled)
-                caption("Jednom dnevno provjeri na GitHubu je li izašla nova verzija. Ako je, javi se jednom pop-upom, a poveznica za preuzimanje ostaje u meniju. Ništa se ne instalira samo.")
+                caption("Jednom dnevno provjeri na GitHubu je li izašla nova verzija. Ako je, javi se jednom pop-upom, a gumb „Ažuriraj” ostaje u meniju. Ažuriraj preuzme novu verziju, zamijeni postojeću i ponovno pokrene aplikaciju — tracking se nastavlja.")
                 HStack {
                     Button("Provjeri sada") { engine.checkForUpdate() }
-                        .disabled(!engine.settings.updateCheckEnabled)
+                        .disabled(!engine.settings.updateCheckEnabled || engine.updateInstall.isBusy)
                     if let status = engine.updateStatus {
                         Text(status)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                    }
+                }
+                if let update = engine.availableUpdate {
+                    HStack {
+                        Button(engine.updateInstall == .idle ? "Ažuriraj na \(update.version)" : engine.updateInstall.buttonLabel) {
+                            engine.installUpdate()
+                        }
+                        .disabled(engine.updateInstall.isBusy)
+                        if case .failed(let reason) = engine.updateInstall {
+                            Text(reason)
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
             }
@@ -144,7 +160,54 @@ struct SettingsView: View {
         .formStyle(.grouped)
     }
 
+    /// Predložak za „Kopiraj AI prompt” u Pregledu dana. Prompt je dugačak, pa ima svoj
+    /// tab: editor uzme većinu visine, a ispod su oznake koje se zamijene podacima dana.
+    var aiTab: some View {
+        Form {
+            Section("AI prompt") {
+                caption("Gumb „Kopiraj AI prompt” u Pregledu dana kopira ovaj tekst s podacima prikazanog dana. Zalijepi ga AI agentu (npr. Claude Code) da upiše dan u Productive. Dopiši što god agent treba znati — tko je PM, gdje su tvoja pravila, kako želiš da te pita.")
+                TextEditor(text: aiPromptText)
+                    .font(.system(size: 11, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .padding(6)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.04)))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.12)))
+                    .frame(height: 400)
+            }
+
+            Section("Oznake") {
+                ForEach(AIPrompt.placeholders, id: \.tag) { placeholder in
+                    LabeledContent {
+                        Text(placeholder.info)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } label: {
+                        Text(placeholder.tag)
+                            .font(.system(size: 12, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
+                }
+                HStack {
+                    caption(engine.settings.aiPrompt.isEmpty ? "Koristi se zadani prompt." : "Koristi se tvoj prompt.")
+                    Spacer()
+                    Button("Vrati zadani prompt") { engine.settings.aiPrompt = "" }
+                        .disabled(engine.settings.aiPrompt.isEmpty)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
     // MARK: - Pomoćno
+
+    /// Editor prikazuje predložak koji vrijedi; zadani tekst se sprema kao "" (vidi
+    /// `AppSettings.aiPrompt`).
+    private var aiPromptText: Binding<String> {
+        Binding(
+            get: { AIPrompt.template(engine.settings) },
+            set: { engine.settings.aiPrompt = AIPrompt.stored($0) }
+        )
+    }
 
     private func caption(_ text: String) -> some View {
         Text(text)

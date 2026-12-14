@@ -38,6 +38,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _popover.VisibleChanged += (_, _) => { if (!_popover.Visible) _lastHidden = Environment.TickCount64; };
 
         _engine.OpenSummary = day => OpenSummary(day);
+        _engine.QuitApp = Quit;
         _engine.Changed += UpdateTray;
 
         UpdateTray();

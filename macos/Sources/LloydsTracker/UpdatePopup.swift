@@ -9,17 +9,16 @@ final class UpdatePopupController {
 
     var isVisible: Bool { window != nil }
 
-    func show(update: AvailableUpdate, currentVersion: String, onDownload: @escaping () -> Void) {
+    /// Pop-up ostaje otvoren dok traje ažuriranje — u njemu se vidi napredak, a nakon
+    /// greške poruka i ručno preuzimanje.
+    func show(update: AvailableUpdate, currentVersion: String, engine: TrackerEngine) {
         guard window == nil else { return }
         FocusReturn.remember()
 
         let view = UpdatePopupView(
+            engine: engine,
             update: update,
             currentVersion: currentVersion,
-            onDownload: { [weak self] in
-                self?.close()
-                onDownload()
-            },
             onDismiss: { [weak self] in self?.close() }
         )
         let hosting = NSHostingView(rootView: view)
@@ -55,10 +54,19 @@ final class UpdatePopupController {
 }
 
 struct UpdatePopupView: View {
+    @ObservedObject var engine: TrackerEngine
     let update: AvailableUpdate
     let currentVersion: String
-    let onDownload: () -> Void
     let onDismiss: () -> Void
+
+    private var state: UpdateInstallState { engine.updateInstall }
+
+    private var message: String {
+        if case .failed(let reason) = state {
+            return "Ažuriranje nije uspjelo: \(reason) Novu verziju možeš preuzeti ručno s GitHuba."
+        }
+        return "Imaš verziju \(currentVersion). Ažuriraj preuzima novu verziju, zamijeni postojeću i ponovno pokrene aplikaciju — tracking se nastavlja. Gumb ostaje i u meniju."
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -79,19 +87,24 @@ struct UpdatePopupView: View {
                 Text("Nova verzija \(update.version)")
                     .font(.system(size: 20, weight: .heavy))
                     .foregroundStyle(.white)
-                Text("Imaš verziju \(currentVersion). Novu preuzmi s GitHuba i zamijeni postojeću aplikaciju. Poveznica ostaje i u meniju.")
+                Text(message)
                     .font(.system(size: 12))
-                    .foregroundStyle(Color.lloydsGray)
+                    .foregroundStyle(state.isFailed ? Color.orange : Color.lloydsGray)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             HStack(spacing: 10) {
-                Button(action: onDownload) {
+                Button { engine.installUpdate() } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "arrow.down.circle.fill")
-                            .font(.system(size: 12, weight: .bold))
-                        Text("Preuzmi")
+                        if state.isBusy {
+                            ProgressView().controlSize(.small).tint(Color.lloydsBlack)
+                        } else {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.system(size: 12, weight: .bold))
+                        }
+                        Text(state.buttonLabel)
                             .font(.system(size: 13, weight: .bold))
+                            .monospacedDigit()
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 10)
@@ -99,6 +112,7 @@ struct UpdatePopupView: View {
                     .foregroundStyle(Color.lloydsBlack)
                 }
                 .buttonStyle(.plain)
+                .disabled(state.isBusy)
 
                 Button(action: onDismiss) {
                     Text("Kasnije")

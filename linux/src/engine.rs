@@ -10,7 +10,7 @@ use crate::models::{
 use crate::session::SessionMonitor;
 use crate::store::Store;
 use crate::theme::Fmt;
-use crate::update::{AvailableUpdate, UpdateChecker};
+use crate::update::{AvailableUpdate, UpdateChecker, UpdateInstallState, Updater};
 
 /// Koliko prije automatskog zaustavljanja iskoči upozorenje.
 const AUTO_STOP_LEAD: f64 = 60.0;
@@ -98,6 +98,11 @@ pub enum Effect {
     CloseUpdatePopup,
     /// Release stranica nove verzije u pregledniku.
     OpenUpdatePage(String),
+    /// Skini i postavi novu verziju (na pomoćnom threadu); napredak stiže u
+    /// [`TrackerEngine::on_update_progress`], ishod u [`TrackerEngine::on_update_installed`].
+    InstallUpdate(AvailableUpdate),
+    /// Ugasi aplikaciju — nova verzija je postavljena i čeka izlaz ove.
+    Quit,
     /// Pregled dana na zadanom danu — kraj dana ga otvara na dan koji je upravo zatvoren (nakon
     /// zadnjeg prompta koji je prenoćio to je jučer, ne današnji prazan dan).
     OpenSummary(DateTime<Local>),
@@ -122,6 +127,8 @@ pub struct TrackerEngine {
     pub available_update: Option<AvailableUpdate>,
     /// Ishod zadnje provjere nove verzije, za prikaz u postavkama.
     pub update_status: Option<String>,
+    /// „Ažuriraj”: preuzimanje / ponovno pokretanje / greška (pop-up, traka, postavke).
+    pub update_install: UpdateInstallState,
 
     // MARK: Interno
     last_covered: DateTime<Local>,
@@ -207,6 +214,7 @@ impl TrackerEngine {
             current_day_key,
             available_update: None,
             update_status: None,
+            update_install: UpdateInstallState::Idle,
             last_covered: now,
             active_prompt_end: None,
             carried_spans: Vec::new(),
@@ -1126,8 +1134,13 @@ impl TrackerEngine {
         // Radno vrijeme još traje — tracking ide dalje.
         self.workday_reminder_day_key = Some(self.current_day_key.clone());
         self.next_prompt_at = Some(self.aligned_next_prompt(now));
+        let reason = if Updater::launched_after_update() {
+            "Aplikacija je ažurirana"
+        } else {
+            "Računalo je bilo ugašeno"
+        };
         let note = format!(
-            "Računalo je bilo ugašeno — tracking se nastavlja. Na čemu si radio od {}?",
+            "{reason} — tracking se nastavlja. Na čemu si radio od {}?",
             Fmt::hhmm(self.last_covered)
         );
         self.prompt_past_blocks(now, note);
@@ -1212,7 +1225,40 @@ impl TrackerEngine {
         });
     }
 
-    /// Release stranica nove verzije (iz menija u traci i iz pop-upa).
+    /// Gumb „Ažuriraj”: preuzme i postavi novu verziju, pa ugasi app (tracking se u novoj
+    /// verziji nastavlja kroz `restore_session`). Nakon greške isti gumb vodi na stranicu
+    /// za ručno preuzimanje.
+    pub fn install_update(&mut self) {
+        let Some(update) = self.available_update.clone() else { return };
+        if self.update_install.is_busy() {
+            return;
+        }
+        if self.update_install.is_failed() {
+            self.open_update_page();
+            return;
+        }
+        self.update_install = UpdateInstallState::Downloading(0.0);
+        self.effects.push(Effect::InstallUpdate(update));
+    }
+
+    pub fn on_update_progress(&mut self, fraction: f64) {
+        if matches!(self.update_install, UpdateInstallState::Downloading(_)) {
+            self.update_install = UpdateInstallState::Downloading(fraction);
+        }
+    }
+
+    pub fn on_update_installed(&mut self, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                self.update_install = UpdateInstallState::Installing;
+                self.persist_session();
+                self.effects.push(Effect::Quit);
+            }
+            Err(message) => self.update_install = UpdateInstallState::Failed(message),
+        }
+    }
+
+    /// Release stranica nove verzije — ručno preuzimanje kad ažuriranje ne uspije.
     pub fn open_update_page(&mut self) {
         let url = self
             .available_update

@@ -34,7 +34,7 @@ Zahtjevi: macOS 14+, Xcode toolchain (Swift 6).
    - *Odgodi 5 min* — snooze (samo floating stil)
 3. **Zapiši sada** — ručni prompt kad god treba (npr. kod prebacivanja na drugi projekt).
 4. **Pauziraj** (15/30/60 min ili do nastavka) — bez promptanja, vrijeme se bilježi kao pauza.
-5. **Završi dan** → otvara se pregled dana s grupiranim vremenima, *Kopiraj pregled* ili *Export CSV*.
+5. **Završi dan** → otvara se pregled dana s grupiranim vremenima, *Kopiraj pregled*, *Kopiraj AI prompt* ili *Export CSV*.
 
 Pop-upi se pojavljuju **s fade-inom**, a tipkovnicu preuzimaju ~0.9 s nakon toga — prompt koji
 iskoči dok pišeš u drugoj aplikaciji tako ne presretne ostatak rečenice (ni ne pregazi pre-fill).
@@ -231,18 +231,28 @@ Pauza i odsutnost se ne pamte — nakon gašenja se nastavlja kao rad.
 Jednom dnevno (prvi put ~15 s nakon pokretanja) aplikacija pita GitHub za zadnji release i
 usporedi ga sa svojom verzijom. Ako je izašla novija:
 
-- jednom po verziji iskoči **pop-up** (*Preuzmi* / *Kasnije*) u gornjem desnom kutu — ne
+- jednom po verziji iskoči **pop-up** (*Ažuriraj* / *Kasnije*) u gornjem desnom kutu — ne
   gura se preko prompta, podsjetnika ni upozorenja, nego pričeka da se maknu;
-- na vrhu menija stoji žuta traka **Nova verzija X · Preuzmi** dok se ne instalira novija.
+- na vrhu menija stoji žuta traka **Nova verzija X · Ažuriraj** dok se ne instalira novija.
 
-Oboje otvara release stranicu; ništa se ne skida ni ne instalira samo. Bez mreže se provjera
-ponovi za sat. U *Postavke → Sustav* je trenutna verzija, prekidač *Provjeravaj nove
-verzije* i gumb *Provjeri sada*. Koja je verzija već javljena pop-upom pamti se u
-`settings.json` (`updateNotifiedVersion`).
+**Ažuriraj** (`Updater.swift`) preuzme `LloydsTracker-macOS-arm64.zip` iz releasea, provjeri
+veličinu i SHA-256 (GitHub `digest`), raspakira ga (`ditto`) i provjeri bundle ID, verziju i
+potpis (`codesign --verify`). Tek onda se app ugasi, a mala `sh` skripta zamijeni `.app` na
+istom mjestu (stari se vrati ako zamjena ne uspije) i pokrene novi uz `--after-update` —
+tracking se nastavlja, a prompt za propušteno kaže „Aplikacija je ažurirana”. Datoteka koju
+app sama preuzme nema quarantine, pa nema ni *Open Anyway*. Folder s aplikacijom mora biti
+zapisiv (`/Applications` za admin korisnika jest). Tijekom preuzimanja pop-up i traka
+pokazuju napredak; ako nešto ne uspije, pokažu razlog, a isti gumb (*Preuzmi ručno*)
+otvara release stranicu.
+
+Bez klika se ništa ne skida ni ne instalira. Bez mreže se provjera ponovi za sat. U
+*Postavke → Sustav* je trenutna verzija, prekidač *Provjeravaj nove verzije*, gumb
+*Provjeri sada* i, dok je novija verzija poznata, *Ažuriraj na X*. Koja je verzija već
+javljena pop-upom pamti se u `settings.json` (`updateNotifiedVersion`).
 
 ## Postavke
 
-Status bar ikona → *Postavke…* — tri taba: **Promptanje**, **Radni dan**, **Sustav**.
+Status bar ikona → *Postavke…* — četiri taba: **Promptanje**, **Radni dan**, **Sustav**, **AI prompt**.
 
 | Postavka | Default |
 |---|---|
@@ -260,6 +270,16 @@ Status bar ikona → *Postavke…* — tri taba: **Promptanje**, **Radni dan**, 
 | Podsjetnik kod pokretanja (pop-up) | uključeno |
 | Provjeravaj nove verzije | uključeno |
 | Spoji susjedne unose istog naziva (toggle u *Pregled dana → Kronološki*) | uključeno |
+| AI prompt (za *Kopiraj AI prompt* u pregledu dana) | zadani prompt |
+
+**AI prompt** (zadnji tab) je tekst koji gumb *Kopiraj AI prompt* u pregledu dana kopira u
+clipboard — za AI agenta (npr. Claude Code) koji iz njega upiše dan u Productive. Zadani prompt
+je općenit za sve u Lloyds Digitalu: pristup Productiveu, postupak (provjeri što je već
+upisano, prije upisa pitaj sve nejasno, na kraju poruka za PM-a), pravila upisa i PM-ovi. Na
+dno (*Moje napomene*) svatko dopiše svoj tim, projekte i stalna mapiranja. Oznake se kod
+kopiranja zamijene podacima prikazanog dana: `{dan}` (ponedjeljak), `{datum}` (14.12.2026.) i
+`{datoteka}` (putanja do JSON-a tog dana — agent unose čita iz njega). U `settings.json` je pod
+`aiPrompt`; prazno znači zadani prompt, pa *Vrati zadani prompt* samo obriše vlastiti tekst.
 
 **Pokreni kod prijave** registrira app preko `SMAppService.mainApp`. Kod pokretanja se
 stanje uskladi s postavkom — ako se registracija izgubila (npr. nova verzija `.app`-a), app
@@ -300,6 +320,7 @@ Sources/LloydsTracker/
 ├── AutoStopWarning.swift  # upozorenje 1 min prije auto-stopa + produženja
 ├── UpdateChecker.swift    # provjera nove verzije (GitHub releases/latest)
 ├── UpdatePopup.swift      # pop-up "Nova verzija" (jednom po verziji)
+├── Updater.swift          # Ažuriraj: preuzimanje, provjera i zamjena .app-a
 ├── AppIcon.swift          # brand ikona (Dock/Cmd+Tab + izvor za AppIcon.icns)
 ├── Store.swift            # JSON pohrana
 ├── IdleMonitor.swift      # detekcija neaktivnosti (CGEventSource)

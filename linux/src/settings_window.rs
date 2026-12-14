@@ -4,16 +4,16 @@ use std::rc::Rc;
 use gtk4::prelude::*;
 use gtk4::{
     Align, Box as GtkBox, Button, DropDown, Label, Notebook, PolicyType, ScrolledWindow, SpinButton, Switch,
-    Widget, Window,
+    TextView, Widget, Window, WrapMode,
 };
 
-use crate::models::{AppSettings, PromptStyle};
+use crate::models::{AIPrompt, AppSettings, PromptStyle};
 use crate::store::Store;
 use crate::theme::Fmt;
 use crate::summary::open_data_folder;
 use crate::idle::IdleMonitor;
 use crate::session::SessionMonitor;
-use crate::update::UpdateChecker;
+use crate::update::{UpdateChecker, UpdateInstallState};
 use crate::{ui, App};
 
 const INTERVALS: [i64; 7] = [5, 10, 15, 20, 30, 45, 60];
@@ -58,6 +58,14 @@ pub struct SettingsWindow {
     update_check: Switch,
     update_check_now: Button,
     update_status: Label,
+    /// „Ažuriraj na X” — samo dok je poznata novija verzija.
+    update_install_row: GtkBox,
+    update_install: Button,
+    update_install_status: Label,
+
+    ai_prompt: TextView,
+    ai_prompt_status: Label,
+    ai_prompt_reset: Button,
 }
 
 impl SettingsWindow {
@@ -110,6 +118,19 @@ impl SettingsWindow {
             update_check: Switch::new(),
             update_check_now: Button::with_label("Provjeri sada"),
             update_status: ui::label("", &["caption"]),
+            update_install_row: ui::hbox(12),
+            update_install: Button::with_label("Ažuriraj"),
+            update_install_status: ui::label("", &["caption", "warn"]),
+
+            ai_prompt: TextView::builder()
+                .wrap_mode(WrapMode::WordChar)
+                .left_margin(8)
+                .right_margin(8)
+                .top_margin(8)
+                .bottom_margin(8)
+                .build(),
+            ai_prompt_status: ui::label("", &["caption"]),
+            ai_prompt_reset: Button::with_label("Vrati zadani prompt"),
         });
 
         // MARK: Početne vrijednosti
@@ -131,11 +152,13 @@ impl SettingsWindow {
         me.launch_at_login.set_active(s.launch_at_login);
         me.startup_reminder.set_active(s.show_startup_reminder);
         me.update_check.set_active(s.update_check_enabled);
+        me.ai_prompt.buffer().set_text(AIPrompt::template(&s));
 
         let notebook = Notebook::new();
         notebook.append_page(&tab(&me.prompt_tab()), Some(&Label::new(Some("Promptanje"))));
         notebook.append_page(&tab(&me.day_tab()), Some(&Label::new(Some("Radni dan"))));
         notebook.append_page(&tab(&me.system_tab()), Some(&Label::new(Some("Sustav"))));
+        notebook.append_page(&tab(&me.ai_tab()), Some(&Label::new(Some("AI prompt"))));
         window.set_child(Some(&notebook));
 
         me.connect_all();
@@ -143,6 +166,7 @@ impl SettingsWindow {
         me.sync_enabled();
         me.refresh_captions();
         me.refresh_update_status();
+        me.refresh_ai_prompt();
         window.present();
         me
     }
@@ -254,7 +278,8 @@ impl SettingsWindow {
         update.append(&row("Provjeravaj nove verzije", &self.update_check));
         update.append(&ui::wrapped(
             "Jednom dnevno provjeri na GitHubu je li izašla nova verzija. Ako je, javi se jednom \
-             pop-upom, a poveznica za preuzimanje ostaje u meniju. Ništa se ne instalira samo.",
+             pop-upom, a gumb „Ažuriraj” ostaje u meniju. Ažuriraj preuzme novu verziju, zamijeni \
+             postojeću i ponovno pokrene aplikaciju — tracking se nastavlja.",
             &["caption"],
             58,
         ));
@@ -267,6 +292,16 @@ impl SettingsWindow {
         self.update_status.set_hexpand(true);
         check_row.append(&self.update_status);
         update.append(&check_row);
+        self.update_install.add_css_class("pill");
+        self.update_install.add_css_class("yellow");
+        self.update_install.set_valign(Align::Center);
+        self.update_install_row.append(&self.update_install);
+        self.update_install_status.set_valign(Align::Center);
+        self.update_install_status.set_wrap(true);
+        self.update_install_status.set_hexpand(true);
+        self.update_install_status.set_xalign(0.0);
+        self.update_install_row.append(&self.update_install_status);
+        update.append(&self.update_install_row);
         page.append(&update);
 
         let data = section("PODACI");
@@ -277,6 +312,53 @@ impl SettingsWindow {
         open.set_halign(Align::Start);
         data.append(&open);
         page.append(&data);
+
+        page
+    }
+
+    /// Predložak za „Kopiraj AI prompt” u pregledu dana. Prompt je dugačak, pa ima svoj
+    /// tab: editor uzme većinu visine, a ispod su oznake koje se zamijene podacima dana.
+    fn ai_tab(self: &Rc<Self>) -> GtkBox {
+        let page = ui::vbox(18);
+
+        let prompt = section("AI PROMPT");
+        prompt.append(&ui::wrapped(
+            "Gumb „Kopiraj AI prompt” u Pregledu dana kopira ovaj tekst s podacima prikazanog \
+             dana. Zalijepi ga AI agentu (npr. Claude Code) da upiše dan u Productive. Dopiši \
+             što god agent treba znati — tko je PM, gdje su tvoja pravila, kako želiš da te pita.",
+            &["caption"],
+            58,
+        ));
+        let editor = ScrolledWindow::builder()
+            .hscrollbar_policy(PolicyType::Never)
+            .min_content_height(320)
+            .vexpand(true)
+            .child(&self.ai_prompt)
+            .build();
+        editor.add_css_class("prompt-editor");
+        prompt.append(&editor);
+        prompt.set_vexpand(true);
+        page.append(&prompt);
+
+        let tags = section("OZNAKE");
+        for (tag, info) in AIPrompt::PLACEHOLDERS {
+            let r = ui::hbox(12);
+            let tag_label = ui::label(tag, &["mono"]);
+            tag_label.set_width_chars(10);
+            tag_label.set_xalign(0.0);
+            r.append(&tag_label);
+            r.append(&ui::label(info, &["caption"]));
+            tags.append(&r);
+        }
+        let reset_row = ui::hbox(12);
+        self.ai_prompt_status.set_valign(Align::Center);
+        reset_row.append(&self.ai_prompt_status);
+        reset_row.append(&ui::spacer());
+        self.ai_prompt_reset.add_css_class("pill");
+        self.ai_prompt_reset.set_valign(Align::Center);
+        reset_row.append(&self.ai_prompt_reset);
+        tags.append(&reset_row);
+        page.append(&tags);
 
         page
     }
@@ -332,6 +414,27 @@ impl SettingsWindow {
         on_dropdown!(interval, prompt_style, history_limit, idle_threshold);
         on_spin!(workday_hour, workday_minute, auto_stop_hour, auto_stop_minute);
 
+        let me = Rc::downgrade(self);
+        self.update_install.connect_clicked(move |_| {
+            if let Some(me) = me.upgrade() {
+                me.app.clone().mutate(|engine| engine.install_update());
+            }
+        });
+
+        // Svako tipkanje u editoru se odmah sprema, kao i ostale postavke.
+        let me = Rc::downgrade(self);
+        self.ai_prompt.buffer().connect_changed(move |_| {
+            if let Some(me) = me.upgrade() {
+                me.apply();
+            }
+        });
+        let me = Rc::downgrade(self);
+        self.ai_prompt_reset.connect_clicked(move |_| {
+            if let Some(me) = me.upgrade() {
+                me.ai_prompt.buffer().set_text(AIPrompt::DEFAULT_TEMPLATE);
+            }
+        });
+
         // Ručna provjera — status se osvježi kad engine javi ishod (`refresh_update_status`).
         let me = Rc::downgrade(self);
         self.update_check_now.connect_clicked(move |_| {
@@ -346,7 +449,10 @@ impl SettingsWindow {
         if self.updating.get() {
             return;
         }
+        let buffer = self.ai_prompt.buffer();
+        let ai_prompt = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
         let settings = AppSettings {
+            ai_prompt: AIPrompt::stored(&ai_prompt),
             auto_stop_enabled: self.auto_stop_enabled.is_active(),
             auto_stop_hour: self.auto_stop_hour.value_as_int() as u32,
             auto_stop_minute: self.auto_stop_minute.value_as_int() as u32,
@@ -373,6 +479,18 @@ impl SettingsWindow {
         self.app.clone().mutate(|engine| engine.update_settings(settings));
         self.sync_enabled();
         self.refresh_captions();
+        self.refresh_ai_prompt();
+    }
+
+    /// „Vrati zadani prompt” samo kad se koristi vlastiti prompt.
+    fn refresh_ai_prompt(&self) {
+        let custom = !self.app.engine.borrow().settings.ai_prompt.is_empty();
+        self.ai_prompt_status.set_text(if custom {
+            "Koristi se tvoj prompt."
+        } else {
+            "Koristi se zadani prompt."
+        });
+        self.ai_prompt_reset.set_sensitive(custom);
     }
 
     /// Kontrole koje ovise o svom prekidaču.
@@ -385,7 +503,8 @@ impl SettingsWindow {
         self.auto_stop_hour.set_sensitive(auto_stop);
         self.auto_stop_minute.set_sensitive(auto_stop);
         self.idle_threshold.set_sensitive(self.idle_enabled.is_active());
-        self.update_check_now.set_sensitive(self.update_check.is_active());
+        let busy = self.app.engine.borrow().update_install.is_busy();
+        self.update_check_now.set_sensitive(self.update_check.is_active() && !busy);
     }
 
     /// Opisi opcija govore o konkretnom satu ("Start od 08:30"), pa se osvježavaju kad
@@ -419,13 +538,40 @@ impl SettingsWindow {
 
     /// Ishod provjere nove verzije ("Provjeravam…", "Imaš najnoviju verziju." …). Zove se
     /// nakon svake promjene u engineu, pa se labela dira samo kad se tekst promijeni.
+    /// Prati i „Ažuriraj” (napredak preuzimanja, greška).
     pub fn refresh_update_status(&self) {
-        let status = self.app.engine.borrow().update_status.clone();
+        let (status, available, install, check_enabled) = {
+            let engine = self.app.engine.borrow();
+            (
+                engine.update_status.clone(),
+                engine.available_update.as_ref().map(|u| u.version.clone()),
+                engine.update_install.clone(),
+                engine.settings.update_check_enabled,
+            )
+        };
         let text = status.as_deref().unwrap_or("");
         if self.update_status.text() != text {
             self.update_status.set_text(text);
         }
         self.update_status.set_visible(status.is_some());
+        self.update_check_now.set_sensitive(check_enabled && !install.is_busy());
+
+        self.update_install_row.set_visible(available.is_some());
+        let label = match (&available, &install) {
+            (Some(version), UpdateInstallState::Idle) => format!("Ažuriraj na {version}"),
+            _ => install.button_label(),
+        };
+        if self.update_install.label().as_deref() != Some(label.as_str()) {
+            self.update_install.set_label(&label);
+        }
+        self.update_install.set_sensitive(!install.is_busy());
+        let reason = match &install {
+            UpdateInstallState::Failed(reason) => reason.as_str(),
+            _ => "",
+        };
+        if self.update_install_status.text() != reason {
+            self.update_install_status.set_text(reason);
+        }
     }
 
     pub fn present(&self) {

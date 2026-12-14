@@ -50,7 +50,7 @@ Isto kao macOS verzija:
    - *Odgodi 5 min* — snooze (samo floating stil)
 3. **Zapiši sada** — ručni prompt kad god treba (npr. kod prebacivanja na drugi projekt).
 4. **Pauziraj** (15/30/60 min ili do nastavka) — vrijeme se bilježi kao pauza.
-5. **Završi dan** → pregled dana (grupirano/kronološki), *Kopiraj pregled* ili *Export CSV*.
+5. **Završi dan** → pregled dana (grupirano/kronološki), *Kopiraj pregled*, *Kopiraj AI prompt* ili *Export CSV*.
 
 Pop-upi se pojavljuju **s fade-inom**, a tipkovnicu preuzimaju ~0.9 s nakon toga — prompt koji
 iskoči dok pišeš u drugoj aplikaciji tako ne presretne ostatak rečenice (ni ne pregazi
@@ -251,19 +251,28 @@ Pauza i odsutnost se ne pamte — nakon gašenja se nastavlja kao rad.
 ### Nova verzija
 
 Jednom dnevno (prvi put ~15 s nakon pokretanja) aplikacija pita GitHub za zadnji release.
-Ako je izašla novija verzija, javi se **jednom pop-upom po verziji** (*Preuzmi* / *Kasnije*),
-a u popoveru iz traya ostaje žuta traka **Nova verzija X · Preuzmi** dok ne nadogradiš.
-Klik otvara release stranicu u pregledniku; aplikacija **ništa ne skida ni ne instalira
-sama**: novi `.exe` preuzmeš i zamijeniš postojeći. Pop-up ne iskače preko prompta,
-podsjetnika ni upozorenja (ni na zaključan ekran), nego pričeka da se maknu. Bez mreže
-provjera pokuša opet za sat.
+Ako je izašla novija verzija, javi se **jednom pop-upom po verziji** (*Ažuriraj* / *Kasnije*),
+a u popoveru iz traya ostaje žuta traka **Nova verzija X · Ažuriraj** dok ne nadogradiš.
+Pop-up ne iskače preko prompta, podsjetnika ni upozorenja (ni na zaključan ekran), nego
+pričeka da se maknu. Bez mreže provjera pokuša opet za sat.
+
+**Ažuriraj** (`Updater.cs`) preuzme `LloydsTracker.exe` iz releasea kao `LloydsTracker.exe.new`
+u isti folder, provjeri veličinu, SHA-256 (GitHub `digest`) i verziju datoteke, pa pokrenuti
+`.exe` preimenuje u `.exe.old` (Windows to dopušta i dok radi), novi stavi pod točno isto ime i
+pokrene ga uz `--after-update`. Nova instanca pričeka da se stara ugasi (single-instance
+mutex), obriše `.old` i nastavi tracking — prompt za propušteno kaže „Aplikacija je
+ažurirana”. Nema više `LloydsTracker (1).exe` iz preglednika, autostart ostaje na istoj
+putanji, a datoteka koju app sama preuzme nema oznaku *Mark of the Web*, pa ni SmartScreen
+ne pita. Folder s `.exe`-om mora biti zapisiv (npr. ne `Program Files`); ako nešto ne
+uspije, popover i pop-up pokažu razlog, a isti gumb (*Preuzmi ručno*) otvara release
+stranicu. Bez klika se ništa ne instalira.
 
 Provjera se gasi u *Postavke → Sustav → Provjeravaj nove verzije*; tamo je i trenutna
-verzija i gumb **Provjeri sada**.
+verzija, gumb **Provjeri sada** i, dok je novija verzija poznata, **Ažuriraj na X**.
 
 ## Postavke
 
-Tray → *Postavke…* — tri taba: **Promptanje**, **Radni dan**, **Sustav**.
+Tray → *Postavke…* — četiri taba: **Promptanje**, **Radni dan**, **Sustav**, **AI prompt**.
 
 | Postavka | Default |
 |---|---|
@@ -281,6 +290,16 @@ Tray → *Postavke…* — tri taba: **Promptanje**, **Radni dan**, **Sustav**.
 | Podsjetnik kod pokretanja (pop-up) | uključeno |
 | Provjeravaj nove verzije (jednom dnevno, GitHub) | uključeno |
 | Spoji susjedne unose istog naziva (toggle u *Pregled dana → Kronološki*) | uključeno |
+| AI prompt (za *Kopiraj AI prompt* u pregledu dana) | zadani prompt |
+
+**AI prompt** (zadnji tab) je tekst koji gumb *Kopiraj AI prompt* u pregledu dana kopira u
+clipboard — za AI agenta (npr. Claude Code) koji iz njega upiše dan u Productive. Zadani prompt
+je općenit za sve u Lloyds Digitalu: pristup Productiveu, postupak (provjeri što je već
+upisano, prije upisa pitaj sve nejasno, na kraju poruka za PM-a), pravila upisa i PM-ovi. Na
+dno (*Moje napomene*) svatko dopiše svoj tim, projekte i stalna mapiranja. Oznake se kod
+kopiranja zamijene podacima prikazanog dana: `{dan}` (ponedjeljak), `{datum}` (14.12.2026.) i
+`{datoteka}` (putanja do JSON-a tog dana — agent unose čita iz njega). U `settings.json` je pod
+`aiPrompt`; prazno znači zadani prompt, pa *Vrati zadani prompt* samo obriše vlastiti tekst.
 
 **Pokreni kod prijave** upisuje/briše vrijednost u
 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (bez admin prava), s putanjom do
@@ -330,6 +349,7 @@ windows/LloydsTracker/
 ├── StartupReminder.cs        # pop-up podsjetnik (pokretanje + početak radnog dana)
 ├── AutoStopWarning.cs        # upozorenje 1 min prije auto-stopa + produženja
 ├── UpdateChecker.cs          # provjera nove verzije (GitHub releases API)
+├── Updater.cs                # Ažuriraj: preuzimanje, provjera i zamjena .exe-a
 ├── UpdatePopup.cs            # pop-up o novoj verziji (jednom po verziji)
 ├── IdleMonitor.cs            # GetLastInputInfo
 ├── SessionMonitor.cs         # SessionSwitch (lock/unlock)
@@ -359,6 +379,7 @@ windows/LloydsTracker/
 | SwiftUI `DatePicker(.hourAndMinute)` | dva dark drop-downa (sat + minuta) |
 | `.help(…)` tooltip | `ToolTip.SetToolTip` |
 | `UpdateChecker.swift` (`URLSession`, `JSONDecoder`) | `UpdateChecker.cs` (`HttpClient`, `System.Text.Json`) |
+| `Updater.swift` (`ditto`, `codesign`, `sh` zamjena `.app`-a) | `Updater.cs` (`.exe` → `.old`, `.new` → `.exe`, mutex čeka staru instancu) |
 | `UpdatePopup.swift` | `UpdatePopup.cs` |
 | `CFBundleShortVersionString` (Info.plist) | verzija assemblyja (`<Version>` u csproj, CI: `-p:Version=X.Y.Z`) |
 | `NSWorkspace.shared.open(url)` | `Process.Start` (`UseShellExecute = true`) |

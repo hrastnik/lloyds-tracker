@@ -140,14 +140,18 @@ internal sealed class MenuBarPopover : Form
         return top + Brand.S(18) + Brand.S(12);
     }
 
-    /// <summary>New-version notice — opens the release page (nothing gets installed by itself).</summary>
+    /// <summary>New-version notice — "Ažuriraj" downloads and installs the new version (the
+    /// popover stays open, so the progress shows); after a failure it leads to the manual
+    /// download.</summary>
     private int BuildUpdateBanner(AvailableUpdate update, int y)
     {
+        var state = _engine.UpdateInstall;
         var banner = new Panel { BackColor = Palette.Yellow, Location = new Point(0, y), Width = Width_, Cursor = Cursors.Hand };
 
         // The arrow stands in for the macOS arrow.down.circle.fill symbol.
-        var title = new Label { AutoSize = true, Text = $"↓  Nova verzija {update.Version}", Font = Brand.Ui(9f, FontStyle.Bold), ForeColor = Palette.Black, BackColor = Palette.Yellow, Cursor = Cursors.Hand };
-        var download = new Label { AutoSize = true, Text = "Preuzmi", Font = Brand.Ui(8.5f, FontStyle.Bold), ForeColor = Palette.Black, BackColor = Palette.Yellow, Cursor = Cursors.Hand };
+        string titleText = state.IsFailed ? "⚠  Ažuriranje nije uspjelo" : $"↓  Nova verzija {update.Version}";
+        var title = new Label { AutoSize = true, Text = titleText, Font = Brand.Ui(9f, FontStyle.Bold), ForeColor = Palette.Black, BackColor = Palette.Yellow, Cursor = Cursors.Hand };
+        var download = new Label { AutoSize = true, Text = state.ButtonLabel, Font = Brand.Ui(8.5f, FontStyle.Bold), ForeColor = Palette.Black, BackColor = Palette.Yellow, Cursor = Cursors.Hand };
 
         int height = Math.Max(title.PreferredHeight, download.PreferredHeight) + Brand.S(16);
         banner.Height = height;
@@ -159,8 +163,8 @@ internal sealed class MenuBarPopover : Form
         // The whole strip is one button, like on macOS.
         void Open(object? sender, EventArgs e)
         {
-            HidePopover();
-            _engine.OpenUpdatePage();
+            if (_engine.UpdateInstall.IsFailed) HidePopover();
+            _engine.InstallUpdate();
         }
         banner.Click += Open;
         title.Click += Open;

@@ -10,6 +10,7 @@ struct SummaryView: View {
     private let dayTick = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
     @State private var mode: Mode = .grouped
     @State private var copied = false
+    @State private var promptCopied = false
     /// Unos koji se uređuje ili dodaje u kronološkom pregledu (nil = uređivač zatvoren).
     @State private var draft: EntryDraft?
 
@@ -377,6 +378,23 @@ struct SummaryView: View {
                 Label(copied ? "Kopirano ✓" : "Kopiraj pregled", systemImage: "doc.on.doc")
             }
 
+            // Predložak iz postavki s podacima ovog dana — za AI agenta koji ga upiše
+            // u Productive.
+            Button {
+                let text = AIPrompt.render(
+                    AIPrompt.template(engine.settings),
+                    date: date,
+                    file: Store.dayURL(dayKey).path
+                )
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+                promptCopied = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { promptCopied = false }
+            } label: {
+                Label(promptCopied ? "Kopirano ✓" : "Kopiraj AI prompt", systemImage: "sparkles")
+            }
+            .help("Prompt iz Postavki → AI prompt, s podacima ovog dana")
+
             Button {
                 exportCSV()
             } label: {
@@ -385,10 +403,11 @@ struct SummaryView: View {
 
             Spacer()
 
+            // Kratko, da uz tri gumba stane i u najuži prozor (520).
             Button {
                 NSWorkspace.shared.open(Store.directory)
             } label: {
-                Text("Otvori folder s podacima")
+                Text("Folder")
                     .padding(.vertical, 5)
                     .padding(.horizontal, 6)
                     .clickArea()
@@ -396,6 +415,7 @@ struct SummaryView: View {
             .buttonStyle(.plain)
             .font(.system(size: 11))
             .foregroundStyle(Color.lloydsGray)
+            .help("Otvori folder s podacima")
         }
         .controlSize(.regular)
         .padding(12)
