@@ -163,6 +163,10 @@ pub struct AppSettings {
     /// Zaključan ekran → razdoblje odsutnosti se bilježi kao pauza.
     #[serde(default = "d_false")]
     pub lock_pause_enabled: bool,
+    /// Folder u koji se upisuju dnevni logovi (`2026-07-15.json`). Prazno = zadani folder,
+    /// uz postavke (`Store::directory`).
+    #[serde(default = "d_empty")]
+    pub log_folder: String,
     /// Kronološki pregled dana: susjedni unosi istog naziva (jedan završava kad drugi
     /// počinje) prikazuju se kao jedan unos.
     #[serde(default = "d_true")]
@@ -215,6 +219,7 @@ impl Default for AppSettings {
             interval_minutes: d_interval_minutes(),
             launch_at_login: d_false(),
             lock_pause_enabled: d_false(),
+            log_folder: d_empty(),
             merge_adjacent_entries: d_true(),
             prompt_style: d_prompt_style(),
             show_startup_reminder: d_true(),

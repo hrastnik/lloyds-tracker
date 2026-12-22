@@ -29,6 +29,8 @@ public sealed class TrackerEngine : IDisposable
     public string? UpdateStatus { get; private set; }
     /// <summary>"Ažuriraj": downloading / restarting / failed (pop-up, menu, settings).</summary>
     public UpdateInstallState UpdateInstall { get; private set; } = UpdateInstallState.Idle;
+    /// <summary>A warning about the log folder for the settings (unavailable, logs not moved).</summary>
+    public string? LogFolderStatus { get; private set; }
     public AppSettings Settings { get; private set; }
 
     /// <summary>Fired (UI thread) whenever state changes; the tray/popover re-read state.</summary>
@@ -94,6 +96,8 @@ public sealed class TrackerEngine : IDisposable
     private DateTime? _finalEnd;
     /// <summary>The state last written to session.json (null = no file).</summary>
     private SavedSession? _savedSession;
+    /// <summary>While the chosen log folder isn't available — when to check again whether it's back.</summary>
+    private DateTime _nextLogFolderCheckAt = DateTime.MinValue;
     /// <summary>The interrupted session has been restored — until then a tick does nothing, so it
     /// doesn't overwrite session.json or offer a reminder before the session continues.</summary>
     private bool _launched;
@@ -117,7 +121,7 @@ public sealed class TrackerEngine : IDisposable
         Settings = Store.LoadSettings();
         History = Store.LoadHistory();
         CurrentDayKey = Store.DayKey(DateTime.Now);
-        Entries = Store.LoadDay(CurrentDayKey);
+        OpenLogFolder();
 
         // The setting and the real autostart can drift apart (the .exe moved or a new version
         // downloaded elsewhere, a copied settings.json, turned off in Task Manager) — so every
@@ -1087,6 +1091,7 @@ public sealed class TrackerEngine : IDisposable
         var now = DateTime.Now;
         var previousTick = _lastTickAt;
         _lastTickAt = now;
+        CheckLogFolder(now);
         PersistSession();
         CheckSnoozedReminder(now);
         CheckWorkdayStart(now);
@@ -1478,6 +1483,67 @@ public sealed class TrackerEngine : IDisposable
     {
         Entries.Sort((a, b) => a.Start.CompareTo(b.Start));
         Store.SaveDay(CurrentDayKey, Entries);
+    }
+
+    // MARK: - Log folder
+
+    /// <summary>A new location of the daily logs from the settings (empty = the default one). The
+    /// existing logs move along.</summary>
+    public void SetLogFolder(string path)
+    {
+        if (path.Length == 0 || Store.IsSameFolder(Store.Directory, path) == true) path = "";
+        if (path == Settings.LogFolder) return;
+        if (path.Length > 0 && !Store.IsWritableFolder(path))
+        {
+            LogFolderStatus = "U odabrani folder se ne može pisati — lokacija nije promijenjena.";
+            RaiseChanged();
+            return;
+        }
+        string previous = Store.LogDirectory;
+        bool previousUnavailable = Store.LogFolderUnavailable;
+        MutateSettings(s => s.LogFolder = path);
+        OpenLogFolder(previous);
+        if (previousUnavailable && LogFolderStatus == null)
+            LogFolderStatus = "Prijašnji folder nije dostupan, pa logovi iz njega nisu premješteni.";
+        RaiseChanged();
+    }
+
+    /// <summary>Open the folder from the settings and load the day from it.
+    /// <paramref name="previous"/> is the folder the logs move from when the location changes; the
+    /// ones in the default folder always move anyway.</summary>
+    private void OpenLogFolder(string? previous = null)
+    {
+        int left = Store.UseLogFolder(Settings.LogFolder);
+        if (previous != null && previous != Store.Directory)
+            left += Store.MoveLogs(previous, Store.LogDirectory);
+        Entries = Store.LoadDay(CurrentDayKey);
+        LogFolderStatus = left > 0
+            ? $"Nije se dalo premjestiti sve logove (preostalo: {left}) — ostali su u starom folderu."
+            : null;
+        RefreshLogFolderStatus();
+    }
+
+    /// <summary>An unavailable folder (unplugged disk) is checked every 30 s; once it's back, the
+    /// logs that meanwhile went to the default folder move into it. Until then the day isn't
+    /// reloaded — it's complete in memory, while the default folder only has what was written after
+    /// the folder went away.</summary>
+    private void CheckLogFolder(DateTime now)
+    {
+        if (!Store.LogFolderUnavailable) return;
+        string? before = LogFolderStatus;
+        if (now >= _nextLogFolderCheckAt)
+        {
+            _nextLogFolderCheckAt = now.AddSeconds(30);
+            if (Store.IsWritableFolder(Settings.LogFolder)) OpenLogFolder();
+        }
+        RefreshLogFolderStatus();
+        if (LogFolderStatus != before) RaiseChanged();
+    }
+
+    private void RefreshLogFolderStatus()
+    {
+        if (Store.LogFolderUnavailable)
+            LogFolderStatus = "Folder nije dostupan — logovi se privremeno spremaju u zadani, a premjestit će se čim se folder vrati.";
     }
 
     // MARK: - Settings

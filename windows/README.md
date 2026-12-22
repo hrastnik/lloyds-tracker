@@ -290,6 +290,7 @@ Tray → *Postavke…* — četiri taba: **Promptanje**, **Radni dan**, **Sustav
 | Podsjetnik kod pokretanja (pop-up) | uključeno |
 | Provjeravaj nove verzije (jednom dnevno, GitHub) | uključeno |
 | Spoji susjedne unose istog naziva (toggle u *Pregled dana → Kronološki*) | uključeno |
+| Lokacija logova | zadani folder (vidi [Podaci](#podaci)) |
 | AI prompt (za *Kopiraj AI prompt* u pregledu dana) | zadani prompt |
 
 **AI prompt** (zadnji tab) je tekst koji gumb *Kopiraj AI prompt* u pregledu dana kopira u
@@ -300,6 +301,16 @@ dno (*Moje napomene*) svatko dopiše svoj tim, projekte i stalna mapiranja. Ozna
 kopiranja zamijene podacima prikazanog dana: `{dan}` (ponedjeljak), `{datum}` (14.12.2026.) i
 `{datoteka}` (putanja do JSON-a tog dana — agent unose čita iz njega). U `settings.json` je pod
 `aiPrompt`; prazno znači zadani prompt, pa *Vrati zadani prompt* samo obriše vlastiti tekst.
+
+**Lokacija logova** (tab *Sustav*) je folder u koji se upisuju dnevne datoteke
+(`2026-07-15.json`), izravno u njega. *Promijeni…* odabere novi folder i premjesti postojeće
+logove; ako u novom folderu za neki dan već postoji log, unosi se spoje (ništa se ne prebriše),
+a datoteka koja nije ispravan log ostaje gdje je. *Vrati zadanu* ih na isti način vrati.
+`settings.json`, `history.json` i `session.json` su uvijek u zadanom folderu. Ako odabrani
+folder nije dostupan (odspojen disk, obrisan, nema prava pisanja), logovi privremeno idu u
+zadani, postavke to jave, a čim se folder vrati (provjera svakih 30 s) presele se u njega. U
+`settings.json` je pod `logFolder`; prazno znači zadani folder. Isti folder (npr. sinkroniziran)
+nemoj koristiti na više računala koja trackaju istovremeno — zadnji zapis dana prebriše tuđi.
 
 **Pokreni kod prijave** upisuje/briše vrijednost u
 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (bez admin prava), s putanjom do
@@ -327,6 +338,8 @@ Sve je lokalno, u istom čitljivom JSON formatu kao macOS verzija:
 
 Vremena su ISO 8601 (UTC, npr. `2026-07-15T07:45:00Z`), pa su datoteke kompatibilne s
 macOS verzijom. CSV export: `start,end,minutes,text,kind`, vremena isto u UTC-u.
+
+Dnevne datoteke mogu biti i u drugom folderu — *Postavke → Sustav → Lokacija logova*.
 
 Datoteka koja se ne da pročitati (krnja, ručno pokvarena) se ne prebriše: app je preimenuje
 u npr. `2026-07-15.json.corrupt-20260715-143000` i nastavi kao da je nema (prazan dan /
@@ -370,6 +383,7 @@ windows/LloydsTracker/
 | `com.apple.screenIsLocked` notifikacije | `SystemEvents.SessionSwitch` |
 | `SMAppService` (launch at login) | `HKCU\...\Run` registry |
 | `~/Library/Application Support/LloydsTracker` | `%APPDATA%\LloydsTracker` |
+| `NSOpenPanel` (lokacija logova) | `FolderBrowserDialog` |
 | SF Symbols (clock/pause/moon) | GDI-crtane tray ikone po stanju |
 | `AppIcon.icns` + `.accessory`/`.regular` (Cmd+Tab) | `Form.Icon` (prozori su ionako u Alt+Tab) |
 | `NSSound("Glass")` | `SystemSounds.Asterisk` |

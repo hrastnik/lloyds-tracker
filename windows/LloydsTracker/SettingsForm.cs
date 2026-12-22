@@ -30,6 +30,9 @@ internal sealed class SettingsForm : Form
     private Label _updateStatus = null!;
     private FlatButton _installUpdate = null!;
     private Label _installStatus = null!;
+    private TextBox _logFolder = null!;
+    private Label _logFolderStatus = null!;
+    private FlatButton _logFolderReset = null!;
     private Panel _aiPromptFrame = null!;
     private TextBox _aiPromptBox = null!;
     private Label _aiPromptStatus = null!;
@@ -81,6 +84,7 @@ internal sealed class SettingsForm : Form
     {
         if (IsDisposed) return;
         UpdateCheckControls();
+        UpdateLogFolderControls();
     }
 
     protected override void Dispose(bool disposing)
@@ -374,18 +378,63 @@ internal sealed class SettingsForm : Form
     private void BuildDataSection()
     {
         SectionHeader("PODACI");
-        var label = new Label { AutoSize = true, Text = "Lokacija", ForeColor = Palette.Gray, BackColor = Palette.Black, Location = new Point(Brand.S(20), _y) };
+        var label = new Label { AutoSize = true, Text = "Lokacija logova", ForeColor = Palette.Gray, BackColor = Palette.Black, Location = new Point(Brand.S(20), _y) };
         _stack.Controls.Add(label);
         _y += label.Height + Brand.S(2);
 
-        var path = new TextBox { ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = Palette.White.OverBlack(0.06), ForeColor = Palette.Gray, Font = Brand.Mono(8f), Text = Store.Directory, Location = new Point(Brand.S(20), _y), Width = ClientSize.Width - Brand.S(40), Multiline = true, Height = Brand.S(34) };
-        _stack.Controls.Add(path);
-        _y += path.Height + Brand.S(8);
+        _logFolder = new TextBox { ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = Palette.White.OverBlack(0.06), ForeColor = Palette.Gray, Font = Brand.Mono(8f), Location = new Point(Brand.S(20), _y), Width = ClientSize.Width - Brand.S(40), Multiline = true, Height = Brand.S(34) };
+        _stack.Controls.Add(_logFolder);
+        _y += _logFolder.Height + Brand.S(6);
 
-        var open = new FlatButton { Text = "Otvori folder s podacima", TextColor = Palette.Yellow, Fill = Palette.Yellow.With(0.12), BorderColor = Palette.Yellow.With(0.5), BorderWidth = 1, CornerRadius = 6, Font = Brand.Ui(9f, FontStyle.Bold), BackColor = Palette.Black, Size = new Size(Brand.S(190), Brand.S(28)), Location = new Point(Brand.S(20), _y) };
+        Caption("Ovdje se za svaki dan upisuje jedna JSON datoteka s unosima. Kad promijeniš lokaciju, postojeći logovi se premjeste u novi folder. Postavke i povijest ostaju u zadanom.");
+
+        // Two lines are always reserved (the page layout is fixed), so nothing jumps.
+        _logFolderStatus = new Label { AutoSize = false, ForeColor = Palette.Orange, BackColor = Palette.Black, Font = Brand.Ui(8f), Location = new Point(Brand.S(20), _y), Size = new Size(ClientSize.Width - Brand.S(40), Brand.S(32)) };
+        _stack.Controls.Add(_logFolderStatus);
+        _y += _logFolderStatus.Height + Brand.S(4);
+
+        var choose = new FlatButton { Text = "Promijeni…", TextColor = Palette.Yellow, Fill = Palette.Yellow.With(0.12), BorderColor = Palette.Yellow.With(0.5), BorderWidth = 1, CornerRadius = 6, Font = Brand.Ui(9f, FontStyle.Bold), BackColor = Palette.Black, Size = new Size(Brand.S(110), Brand.S(28)), Location = new Point(Brand.S(20), _y) };
+        choose.Click += (_, _) => ChooseLogFolder();
+        _stack.Controls.Add(choose);
+
+        _logFolderReset = new FlatButton { Text = "Vrati zadanu", CornerRadius = 6, Font = Brand.Ui(9f, FontStyle.Bold), BackColor = Palette.Black, Size = new Size(Brand.S(120), Brand.S(28)), Location = new Point(choose.Right + Brand.S(8), _y) };
+        _logFolderReset.Click += (_, _) => _engine.SetLogFolder("");
+        _stack.Controls.Add(_logFolderReset);
+
+        var open = new FlatButton { Text = "Otvori folder", TextColor = Palette.Yellow, Fill = Palette.Yellow.With(0.12), BorderColor = Palette.Yellow.With(0.5), BorderWidth = 1, CornerRadius = 6, Font = Brand.Ui(9f, FontStyle.Bold), BackColor = Palette.Black, Size = new Size(Brand.S(120), Brand.S(28)), Location = new Point(ClientSize.Width - Brand.S(20) - Brand.S(120), _y) };
         open.Click += (_, _) => SummaryForm.OpenDataFolder();
         _stack.Controls.Add(open);
         _y += open.Height + Brand.S(16);
+
+        UpdateLogFolderControls();
+    }
+
+    private void ChooseLogFolder()
+    {
+        using var dialog = new FolderBrowserDialog
+        {
+            Description = "Odaberi folder za logove. Postojeći logovi će se premjestiti u njega.",
+            UseDescriptionForTitle = true,
+            ShowNewFolderButton = true,
+            InitialDirectory = Store.LogDirectory,
+        };
+        if (dialog.ShowDialog(this) == DialogResult.OK) _engine.SetLogFolder(dialog.SelectedPath);
+    }
+
+    /// <summary>The path and the warning follow the engine; "Vrati zadanu" only when the user's
+    /// own folder is in use.</summary>
+    private void UpdateLogFolderControls()
+    {
+        bool custom = !string.IsNullOrEmpty(_engine.Settings.LogFolder);
+        string path = custom ? _engine.Settings.LogFolder : Store.Directory;
+        if (_logFolder.Text != path) _logFolder.Text = path; // keeps the selection while nothing changes
+        _logFolderStatus.Text = _engine.LogFolderStatus ?? "";
+        _logFolderReset.Enabled = custom;
+        _logFolderReset.TextColor = custom ? Palette.Yellow : Palette.Gray.With(0.4);
+        _logFolderReset.Fill = custom ? Palette.Yellow.With(0.12) : Color.Transparent;
+        _logFolderReset.BorderColor = custom ? Palette.Yellow.With(0.5) : Palette.White.OverBlack(0.2);
+        _logFolderReset.BorderWidth = 1;
+        _logFolderReset.Invalidate();
     }
 
     /// <summary>Template for "Kopiraj AI prompt" in the day overview. The prompt is long, so

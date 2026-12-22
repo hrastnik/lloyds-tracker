@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use chrono::{DateTime, Datelike, Duration, Local, Timelike};
 use uuid::Uuid;
 
@@ -129,6 +131,8 @@ pub struct TrackerEngine {
     pub update_status: Option<String>,
     /// „Ažuriraj”: preuzimanje / ponovno pokretanje / greška (pop-up, traka, postavke).
     pub update_install: UpdateInstallState,
+    /// Upozorenje o folderu s logovima za postavke (nedostupan, nepreseljeni logovi).
+    pub log_folder_status: Option<String>,
 
     // MARK: Interno
     last_covered: DateTime<Local>,
@@ -171,6 +175,8 @@ pub struct TrackerEngine {
     final_end: Option<DateTime<Local>>,
     /// Zadnje stanje zapisano u `session.json` (None = datoteke nema).
     saved_session: Option<SavedSession>,
+    /// Dok odabrani folder s logovima nije dostupan — kad opet provjeriti je li se vratio.
+    next_log_folder_check_at: Option<DateTime<Local>>,
     /// Prekinuta sesija je obnovljena — do tad tick ne radi ništa, da ne prebriše
     /// `session.json` niti ponudi podsjetnik prije nastavka.
     launched: bool,
@@ -193,7 +199,6 @@ impl TrackerEngine {
         let now = Local::now();
         let settings = Store::load_settings();
         let current_day_key = Store::day_key(now);
-        let entries = Store::load_day(&current_day_key);
         let history = Store::load_history();
 
         // Postavke i stvarno stanje autostarta mogu se razići (prenesen `settings.json`,
@@ -201,9 +206,9 @@ impl TrackerEngine {
         // novom računalu) — zato se kod svakog pokretanja uskladi prema postavci.
         let launch_at_login_status = LaunchAtLogin::sync(settings.launch_at_login);
 
-        TrackerEngine {
+        let mut engine = TrackerEngine {
             is_tracking: false,
-            entries,
+            entries: Vec::new(),
             history,
             pause_until: None,
             next_prompt_at: None,
@@ -215,6 +220,7 @@ impl TrackerEngine {
             available_update: None,
             update_status: None,
             update_install: UpdateInstallState::Idle,
+            log_folder_status: None,
             last_covered: now,
             active_prompt_end: None,
             carried_spans: Vec::new(),
@@ -234,6 +240,7 @@ impl TrackerEngine {
             pending_update_popup: None,
             final_end: None,
             saved_session: None,
+            next_log_folder_check_at: None,
             launched: false,
             prompt_visible: false,
             reminder_visible: false,
@@ -241,7 +248,9 @@ impl TrackerEngine {
             reminder_start_options: Vec::new(),
             auto_stop_warning_visible: false,
             effects: Vec::new(),
-        }
+        };
+        engine.open_log_folder(None);
+        engine
     }
 
     /// Aplikacija prazni red efekata nakon svakog poziva u engine.
@@ -1276,6 +1285,7 @@ impl TrackerEngine {
         }
         let now = Local::now();
         let previous_tick = self.last_tick_at.replace(now);
+        self.check_log_folder(now);
         self.persist_session();
 
         // Zaključan ekran se poll-a — vidi `SessionMonitor`. Prijelaz u zaključano pamti
@@ -1704,6 +1714,73 @@ impl TrackerEngine {
     fn persist_day(&mut self) {
         self.entries.sort_by_key(|e| e.start);
         Store::save_day(&self.current_day_key, &self.entries);
+    }
+
+    // MARK: - Folder s logovima
+
+    /// Nova lokacija dnevnih logova iz postavki (prazno = zadana). Postojeći logovi se
+    /// presele za njom.
+    pub fn set_log_folder(&mut self, path: &str) {
+        let is_default =
+            path.is_empty() || Store::is_same_folder(&Store::directory(), Path::new(path)) == Some(true);
+        let path = if is_default { "" } else { path };
+        if path == self.settings.log_folder {
+            return;
+        }
+        if !path.is_empty() && !Store::is_writable_folder(path) {
+            self.log_folder_status =
+                Some("U odabrani folder se ne može pisati — lokacija nije promijenjena.".into());
+            return;
+        }
+        let previous = Store::log_directory();
+        let previous_unavailable = Store::log_folder_unavailable();
+        self.settings.log_folder = path.to_string();
+        Store::save_settings(&self.settings);
+        self.open_log_folder(Some(&previous));
+        if previous_unavailable && self.log_folder_status.is_none() {
+            self.log_folder_status =
+                Some("Prijašnji folder nije dostupan, pa logovi iz njega nisu premješteni.".into());
+        }
+    }
+
+    /// Otvori folder iz postavki i učitaj dan iz njega. `previous` je folder iz kojeg se
+    /// logovi sele kod promjene lokacije; oni iz zadanog se ionako uvijek presele.
+    fn open_log_folder(&mut self, previous: Option<&Path>) {
+        let mut left = Store::use_log_folder(&self.settings.log_folder);
+        if let Some(previous) = previous.filter(|p| *p != Store::directory()) {
+            left += Store::move_logs(previous, &Store::log_directory());
+        }
+        self.entries = Store::load_day(&self.current_day_key);
+        self.log_folder_status = (left > 0).then(|| {
+            format!("Nije se dalo premjestiti sve logove (preostalo: {left}) — ostali su u starom folderu.")
+        });
+        self.refresh_log_folder_status();
+    }
+
+    /// Nedostupan folder (odspojen disk) se provjerava svakih 30 s; kad se vrati, logovi
+    /// koji su u međuvremenu išli u zadani folder presele se u njega. Dotad se dan ne učitava
+    /// ponovno — u memoriji je cijeli, a u zadanom folderu samo ono što je upisano nakon prekida.
+    fn check_log_folder(&mut self, now: DateTime<Local>) {
+        if !Store::log_folder_unavailable() {
+            return;
+        }
+        if !self.next_log_folder_check_at.is_some_and(|at| now < at) {
+            self.next_log_folder_check_at = Some(now + Duration::seconds(30));
+            if Store::is_writable_folder(&self.settings.log_folder) {
+                self.open_log_folder(None);
+            }
+        }
+        self.refresh_log_folder_status();
+    }
+
+    fn refresh_log_folder_status(&mut self) {
+        if Store::log_folder_unavailable() {
+            self.log_folder_status = Some(
+                "Folder nije dostupan — logovi se privremeno spremaju u zadani, a premjestit će se \
+                 čim se folder vrati."
+                    .into(),
+            );
+        }
     }
 
     // MARK: - Postavke

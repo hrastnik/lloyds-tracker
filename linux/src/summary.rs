@@ -194,7 +194,7 @@ impl SummaryWindow {
         let folder_button = ui::button("Folder", &["link"], || {
             open_data_folder();
         });
-        folder_button.set_tooltip_text(Some("Otvori folder s podacima"));
+        folder_button.set_tooltip_text(Some("Otvori folder s logovima"));
         footer.append(&folder_button);
         ui::pad(&footer, 12);
         root.append(&footer);
@@ -680,7 +680,7 @@ fn badge_box(caption: &str, value: &gtk4::Label) -> GtkBox {
 
 pub fn open_data_folder() {
     // `gio::File` escapea putanju (razmak, dijakritici) — ručni `file://{}` bi bio neispravan URI.
-    let uri = gtk4::gio::File::for_path(Store::directory()).uri();
+    let uri = gtk4::gio::File::for_path(Store::log_directory()).uri();
     let _ = gtk4::gio::AppInfo::launch_default_for_uri(&uri, None::<&gtk4::gio::AppLaunchContext>);
 }
 

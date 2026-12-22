@@ -247,7 +247,7 @@ internal sealed class SummaryForm : Form
         var folder = new FlatButton { Text = "Folder", TextColor = Palette.Gray, Font = Brand.Ui(9f), BackColor = Palette.Black, Size = new Size(Brand.S(70), Brand.S(28)), Anchor = AnchorStyles.Top | AnchorStyles.Right };
         folder.Location = new Point(ClientSize.Width - Brand.S(12) - folder.Width, Brand.S(12));
         folder.Click += (_, _) => OpenDataFolder();
-        _tips.SetToolTip(folder, "Otvori folder s podacima");
+        _tips.SetToolTip(folder, "Otvori folder s logovima");
         _footer.Controls.Add(folder);
     }
 
@@ -534,13 +534,13 @@ internal sealed class SummaryForm : Form
         }
     }
 
-    /// <summary>Opens the data folder in Explorer. Through the shell (not
+    /// <summary>Opens the folder with the daily logs in Explorer. Through the shell (not
     /// <c>explorer.exe</c> + an unquoted argument), so a path with a space works.</summary>
     internal static void OpenDataFolder()
     {
         try
         {
-            var info = new System.Diagnostics.ProcessStartInfo(Store.Directory) { UseShellExecute = true };
+            var info = new System.Diagnostics.ProcessStartInfo(Store.LogDirectory) { UseShellExecute = true };
             System.Diagnostics.Process.Start(info);
         }
         catch { /* best effort */ }

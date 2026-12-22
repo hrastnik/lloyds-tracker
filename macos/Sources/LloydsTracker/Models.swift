@@ -38,6 +38,9 @@ struct AppSettings: Codable, Equatable {
     var idleThresholdMinutes: Int = 5
     /// Zaključan ekran → razdoblje odsutnosti se bilježi kao pauza.
     var lockPauseEnabled: Bool = false
+    /// Folder u koji se upisuju dnevni logovi (`2026-07-15.json`). Prazno = zadani folder,
+    /// uz postavke (`Store.directory`).
+    var logFolder: String = ""
     var historyLimit: Int = 15
     /// Kronološki pregled dana: susjedni unosi istog naziva (jedan završava kad drugi
     /// počinje) prikazuju se kao jedan unos.
@@ -87,6 +90,7 @@ struct AppSettings: Codable, Equatable {
         idleDetectionEnabled = try c.decodeIfPresent(Bool.self, forKey: .idleDetectionEnabled) ?? d.idleDetectionEnabled
         idleThresholdMinutes = try c.decodeIfPresent(Int.self, forKey: .idleThresholdMinutes) ?? d.idleThresholdMinutes
         lockPauseEnabled = try c.decodeIfPresent(Bool.self, forKey: .lockPauseEnabled) ?? d.lockPauseEnabled
+        logFolder = try c.decodeIfPresent(String.self, forKey: .logFolder) ?? d.logFolder
         historyLimit = try c.decodeIfPresent(Int.self, forKey: .historyLimit) ?? d.historyLimit
         mergeAdjacentEntries = try c.decodeIfPresent(Bool.self, forKey: .mergeAdjacentEntries) ?? d.mergeAdjacentEntries
         launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? d.launchAtLogin

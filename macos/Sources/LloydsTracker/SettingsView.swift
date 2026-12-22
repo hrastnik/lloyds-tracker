@@ -146,14 +146,25 @@ struct SettingsView: View {
             }
 
             Section("Podaci") {
-                LabeledContent("Lokacija") {
-                    Text(Store.directory.path)
+                LabeledContent("Lokacija logova") {
+                    Text(engine.settings.logFolder.isEmpty ? Store.directory.path : engine.settings.logFolder)
                         .font(.system(size: 11, design: .monospaced))
                         .textSelection(.enabled)
                         .lineLimit(2)
                 }
-                Button("Otvori folder s podacima") {
-                    NSWorkspace.shared.open(Store.directory)
+                if let status = engine.logFolderStatus {
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                caption("Ovdje se za svaki dan upisuje jedna JSON datoteka s unosima. Kad promijeniš lokaciju, postojeći logovi se premjeste u novi folder. Postavke i povijest ostaju u zadanom.")
+                HStack {
+                    Button("Promijeni…") { chooseLogFolder() }
+                    Button("Vrati zadanu") { engine.setLogFolder("") }
+                        .disabled(engine.settings.logFolder.isEmpty)
+                    Spacer()
+                    Button("Otvori folder") { NSWorkspace.shared.open(Store.logDirectory) }
                 }
             }
         }
@@ -199,6 +210,20 @@ struct SettingsView: View {
     }
 
     // MARK: - Pomoćno
+
+    private func chooseLogFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.directoryURL = Store.logDirectory
+        panel.message = "Odaberi folder za logove. Postojeći logovi će se premjestiti u njega."
+        panel.prompt = "Odaberi"
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK, let url = panel.url {
+            engine.setLogFolder(url.path)
+        }
+    }
 
     /// Editor prikazuje predložak koji vrijedi; zadani tekst se sprema kao "" (vidi
     /// `AppSettings.aiPrompt`).

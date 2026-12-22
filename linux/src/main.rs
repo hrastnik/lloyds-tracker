@@ -358,6 +358,7 @@ impl App {
             if window.window().is_visible() {
                 // Ishod provjere nove verzije stiže asinkrono, pa ga postavke prate.
                 window.refresh_update_status();
+                window.refresh_log_folder();
             } else {
                 *self.settings.borrow_mut() = None;
             }

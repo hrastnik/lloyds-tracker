@@ -63,6 +63,11 @@ pub struct SettingsWindow {
     update_install: Button,
     update_install_status: Label,
 
+    log_folder: Label,
+    log_folder_status: Label,
+    log_folder_choose: Button,
+    log_folder_reset: Button,
+
     ai_prompt: TextView,
     ai_prompt_status: Label,
     ai_prompt_reset: Button,
@@ -122,6 +127,11 @@ impl SettingsWindow {
             update_install: Button::with_label("Ažuriraj"),
             update_install_status: ui::label("", &["caption", "warn"]),
 
+            log_folder: ui::wrapped("", &["mono", "caption"], 58),
+            log_folder_status: ui::wrapped("", &["caption", "warn"], 58),
+            log_folder_choose: Button::with_label("Promijeni…"),
+            log_folder_reset: Button::with_label("Vrati zadanu"),
+
             ai_prompt: TextView::builder()
                 .wrap_mode(WrapMode::WordChar)
                 .left_margin(8)
@@ -166,6 +176,7 @@ impl SettingsWindow {
         me.sync_enabled();
         me.refresh_captions();
         me.refresh_update_status();
+        me.refresh_log_folder();
         me.refresh_ai_prompt();
         window.present();
         me
@@ -305,12 +316,24 @@ impl SettingsWindow {
         page.append(&update);
 
         let data = section("PODACI");
-        let location = ui::wrapped(&Store::directory().display().to_string(), &["mono", "caption"], 58);
-        location.set_selectable(true);
-        data.append(&row_label("Lokacija", &location));
-        let open = ui::button("Otvori folder s podacima", &["pill"], open_data_folder);
-        open.set_halign(Align::Start);
-        data.append(&open);
+        self.log_folder.set_selectable(true);
+        data.append(&row_label("Lokacija logova", &self.log_folder));
+        data.append(&self.log_folder_status);
+        data.append(&ui::wrapped(
+            "Ovdje se za svaki dan upisuje jedna JSON datoteka s unosima. Kad promijeniš \
+             lokaciju, postojeći logovi se premjeste u novi folder. Postavke i povijest ostaju \
+             u zadanom.",
+            &["caption"],
+            58,
+        ));
+        let folder_row = ui::hbox(12);
+        self.log_folder_choose.add_css_class("pill");
+        folder_row.append(&self.log_folder_choose);
+        self.log_folder_reset.add_css_class("pill");
+        folder_row.append(&self.log_folder_reset);
+        folder_row.append(&ui::spacer());
+        folder_row.append(&ui::button("Otvori folder", &["pill"], open_data_folder));
+        data.append(&folder_row);
         page.append(&data);
 
         page
@@ -415,6 +438,19 @@ impl SettingsWindow {
         on_spin!(workday_hour, workday_minute, auto_stop_hour, auto_stop_minute);
 
         let me = Rc::downgrade(self);
+        self.log_folder_choose.connect_clicked(move |_| {
+            if let Some(me) = me.upgrade() {
+                me.choose_log_folder();
+            }
+        });
+        let me = Rc::downgrade(self);
+        self.log_folder_reset.connect_clicked(move |_| {
+            if let Some(me) = me.upgrade() {
+                me.app.clone().mutate(|engine| engine.set_log_folder(""));
+            }
+        });
+
+        let me = Rc::downgrade(self);
         self.update_install.connect_clicked(move |_| {
             if let Some(me) = me.upgrade() {
                 me.app.clone().mutate(|engine| engine.install_update());
@@ -462,6 +498,8 @@ impl SettingsWindow {
             interval_minutes: INTERVALS[self.interval.selected() as usize],
             launch_at_login: self.launch_at_login.is_active(),
             lock_pause_enabled: self.lock_pause.is_active(),
+            // Mijenja se kroz `set_log_folder` (seli logove), pa se ovdje samo prenosi.
+            log_folder: self.app.engine.borrow().settings.log_folder.clone(),
             merge_adjacent_entries: self.app.engine.borrow().settings.merge_adjacent_entries,
             prompt_style: PROMPT_STYLES[self.prompt_style.selected() as usize],
             show_startup_reminder: self.startup_reminder.is_active(),
@@ -480,6 +518,39 @@ impl SettingsWindow {
         self.sync_enabled();
         self.refresh_captions();
         self.refresh_ai_prompt();
+    }
+
+    fn choose_log_folder(self: &Rc<Self>) {
+        let dialog = gtk4::FileDialog::builder()
+            .title("Odaberi folder za logove. Postojeći logovi će se premjestiti u njega.")
+            .accept_label("Odaberi")
+            .initial_folder(&gtk4::gio::File::for_path(Store::log_directory()))
+            .build();
+        let me = Rc::downgrade(self);
+        dialog.select_folder(Some(&self.window), None::<&gtk4::gio::Cancellable>, move |result| {
+            let path = result.ok().and_then(|f| f.path());
+            if let (Some(me), Some(path)) = (me.upgrade(), path) {
+                let path = path.to_string_lossy().into_owned();
+                me.app.clone().mutate(|engine| engine.set_log_folder(&path));
+            }
+        });
+    }
+
+    /// Putanja i upozorenje prate engine; „Vrati zadanu” samo kad je odabran vlastiti folder.
+    pub fn refresh_log_folder(&self) {
+        let (folder, status) = {
+            let engine = self.app.engine.borrow();
+            (engine.settings.log_folder.clone(), engine.log_folder_status.clone())
+        };
+        let custom = !folder.is_empty();
+        let path = if custom { folder } else { Store::directory().display().to_string() };
+        // Samo na promjenu — inače bi osvježavanje poništilo označen tekst.
+        if self.log_folder.text() != path {
+            self.log_folder.set_text(&path);
+        }
+        self.log_folder_status.set_text(status.as_deref().unwrap_or(""));
+        self.log_folder_status.set_visible(status.is_some());
+        self.log_folder_reset.set_sensitive(custom);
     }
 
     /// „Vrati zadani prompt” samo kad se koristi vlastiti prompt.

@@ -142,6 +142,11 @@ settings.json     # postavke
 - Windows: `%APPDATA%\LloydsTracker\`
 - Linux: `~/.local/share/LloydsTracker/`
 
+Dnevne datoteke mogu ići i u folder po izboru (*Postavke → Sustav → Lokacija logova*):
+postojeći se logovi premjeste u njega, a `history.json`, `session.json` i `settings.json`
+ostaju u zadanom. Dok odabrani folder nije dostupan (npr. odspojen disk), logovi privremeno
+idu u zadani i sami se presele kad se vrati.
+
 Datoteka koja se ne da pročitati (krnja, ručno pokvarena) se ne prebriše: app je preimenuje
 u npr. `2026-07-15.json.corrupt-20260715-143000` i nastavi kao da je nema (prazan dan /
 default postavke), pa se original može ručno popraviti i vratiti.

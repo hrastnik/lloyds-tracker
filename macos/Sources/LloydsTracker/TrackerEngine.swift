@@ -20,6 +20,8 @@ final class TrackerEngine: ObservableObject {
     @Published var updateStatus: String?
     /// „Ažuriraj”: preuzimanje / ponovno pokretanje / greška (pop-up, meni, postavke).
     @Published var updateInstall: UpdateInstallState = .idle
+    /// Upozorenje o folderu s logovima za postavke (nedostupan, nepreseljeni logovi).
+    @Published private(set) var logFolderStatus: String?
 
     @Published var settings: AppSettings {
         didSet {
@@ -86,6 +88,8 @@ final class TrackerEngine: ObservableObject {
     private var finalEnd: Date?
     /// Zadnje stanje zapisano u `session.json` (nil = datoteke nema).
     private var savedSession: SavedSession?
+    /// Dok odabrani folder s logovima nije dostupan — kad opet provjeriti je li se vratio.
+    private var nextLogFolderCheckAt = Date.distantPast
     /// Prekinuta sesija je obnovljena — do tad tick ne radi ništa, da ne prebriše
     /// `session.json` niti ponudi podsjetnik prije nastavka.
     private var launched = false
@@ -103,7 +107,7 @@ final class TrackerEngine: ObservableObject {
         settings = Store.loadSettings()
         history = Store.loadHistory()
         currentDayKey = Store.dayKey(Date())
-        entries = Store.loadDay(currentDayKey)
+        openLogFolder()
 
         // Postavka i stvarno stanje autostarta mogu se razići (zamijenjen .app, prenesen
         // `settings.json`, isključeno u System Settings) — zato se kod svakog pokretanja
@@ -985,6 +989,7 @@ final class TrackerEngine: ObservableObject {
         let now = Date()
         let previousTick = lastTickAt
         lastTickAt = now
+        checkLogFolder(now: now)
         persistSession()
         checkSnoozedReminder(now: now)
         checkWorkdayStart(now: now)
@@ -1321,6 +1326,60 @@ final class TrackerEngine: ObservableObject {
     private func persistDay() {
         entries.sort { $0.start < $1.start }
         Store.saveDay(currentDayKey, entries: entries)
+    }
+
+    // MARK: - Folder s logovima
+
+    /// Nova lokacija dnevnih logova iz postavki (prazno = zadana). Postojeći logovi se
+    /// presele za njom.
+    func setLogFolder(_ path: String) {
+        let isDefault = path.isEmpty
+            || Store.isSameFolder(Store.directory, URL(fileURLWithPath: path, isDirectory: true)) == true
+        let path = isDefault ? "" : path
+        guard path != settings.logFolder else { return }
+        guard path.isEmpty || Store.isWritableFolder(path) else {
+            logFolderStatus = "U odabrani folder se ne može pisati — lokacija nije promijenjena."
+            return
+        }
+        let previous = Store.logDirectory
+        let previousUnavailable = Store.logFolderUnavailable
+        settings.logFolder = path
+        openLogFolder(movingFrom: previous)
+        if previousUnavailable, logFolderStatus == nil {
+            logFolderStatus = "Prijašnji folder nije dostupan, pa logovi iz njega nisu premješteni."
+        }
+    }
+
+    /// Otvori folder iz postavki i učitaj dan iz njega. `previous` je folder iz kojeg se
+    /// logovi sele kod promjene lokacije; oni iz zadanog se ionako uvijek presele.
+    private func openLogFolder(movingFrom previous: URL? = nil) {
+        var left = Store.useLogFolder(settings.logFolder)
+        if let previous, previous != Store.directory {
+            left += Store.moveLogs(from: previous, to: Store.logDirectory)
+        }
+        entries = Store.loadDay(currentDayKey)
+        logFolderStatus = left > 0
+            ? "Nije se dalo premjestiti sve logove (preostalo: \(left)) — ostali su u starom folderu."
+            : nil
+        refreshLogFolderStatus()
+    }
+
+    /// Nedostupan folder (odspojen disk) se provjerava svakih 30 s; kad se vrati, logovi
+    /// koji su u međuvremenu išli u zadani folder presele se u njega. Dotad se dan ne učitava
+    /// ponovno — u memoriji je cijeli, a u zadanom folderu samo ono što je upisano nakon prekida.
+    private func checkLogFolder(now: Date) {
+        guard Store.logFolderUnavailable else { return }
+        if now >= nextLogFolderCheckAt {
+            nextLogFolderCheckAt = now.addingTimeInterval(30)
+            if Store.isWritableFolder(settings.logFolder) { openLogFolder() }
+        }
+        refreshLogFolderStatus()
+    }
+
+    private func refreshLogFolderStatus() {
+        guard Store.logFolderUnavailable else { return }
+        let text = "Folder nije dostupan — logovi se privremeno spremaju u zadani, a premjestit će se čim se folder vrati."
+        if logFolderStatus != text { logFolderStatus = text }
     }
 
     // MARK: - Settings

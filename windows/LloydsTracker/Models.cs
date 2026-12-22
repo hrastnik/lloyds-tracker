@@ -99,6 +99,11 @@ public sealed class AppSettings
     [JsonPropertyName("lockPauseEnabled")]
     public bool LockPauseEnabled { get; set; } = false;
 
+    /// <summary>The folder the daily logs (2026-07-15.json) are written to. Empty = the default
+    /// folder, next to the settings (Store.Directory).</summary>
+    [JsonPropertyName("logFolder")]
+    public string LogFolder { get; set; } = "";
+
     /// <summary>Chronological day view: adjacent entries with the same text (one ending
     /// where the next begins) are shown as a single entry.</summary>
     [JsonPropertyName("mergeAdjacentEntries")]

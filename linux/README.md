@@ -306,6 +306,7 @@ Traka → *Postavke…* — četiri taba: **Promptanje**, **Radni dan**, **Susta
 | Podsjetnik kod pokretanja (pop-up) | uključeno |
 | Provjeravaj nove verzije (GitHub, jednom dnevno) | uključeno |
 | Spoji susjedne unose istog naziva (toggle u *Pregled dana → Kronološki*) | uključeno |
+| Lokacija logova | zadani folder (vidi [Podaci](#podaci)) |
 | AI prompt (za *Kopiraj AI prompt* u pregledu dana) | zadani prompt |
 
 **AI prompt** (zadnji tab) je tekst koji gumb *Kopiraj AI prompt* u pregledu dana kopira u
@@ -316,6 +317,16 @@ dno (*Moje napomene*) svatko dopiše svoj tim, projekte i stalna mapiranja. Ozna
 kopiranja zamijene podacima prikazanog dana: `{dan}` (ponedjeljak), `{datum}` (14.12.2026.) i
 `{datoteka}` (putanja do JSON-a tog dana — agent unose čita iz njega). U `settings.json` je pod
 `aiPrompt`; prazno znači zadani prompt, pa *Vrati zadani prompt* samo obriše vlastiti tekst.
+
+**Lokacija logova** (tab *Sustav*) je folder u koji se upisuju dnevne datoteke
+(`2026-07-15.json`), izravno u njega. *Promijeni…* odabere novi folder i premjesti postojeće
+logove; ako u novom folderu za neki dan već postoji log, unosi se spoje (ništa se ne prebriše),
+a datoteka koja nije ispravan log ostaje gdje je. *Vrati zadanu* ih na isti način vrati.
+`settings.json`, `history.json` i `session.json` su uvijek u zadanom folderu. Ako odabrani
+folder nije dostupan (odspojen disk, obrisan, nema prava pisanja), logovi privremeno idu u
+zadani, postavke to jave, a čim se folder vrati (provjera svakih 30 s) presele se u njega. U
+`settings.json` je pod `logFolder`; prazno znači zadani folder. Isti folder (npr. sinkroniziran)
+nemoj koristiti na više računala koja trackaju istovremeno — zadnji zapis dana prebriše tuđi.
 
 **Pokreni kod prijave** piše/briše `~/.config/autostart/lloyds-tracker.desktop` (XDG
 autostart, poštuju ga GNOME i KDE). `Exec` pokazuje na trenutno pokrenuti binary, pa radi i
@@ -340,6 +351,8 @@ Sve je lokalno, u istom čitljivom JSON formatu kao macOS i Windows verzija:
 Vremena su ISO 8601 (UTC, npr. `2026-07-15T07:45:00Z`), a ključevi u datotekama idu
 abecedno — kao što ih piše macOS `sortedKeys` encoder — pa su datoteke izravno
 kompatibilne. CSV export: `start,end,minutes,text,kind`, vremena isto u UTC-u.
+
+Dnevne datoteke mogu biti i u drugom folderu — *Postavke → Sustav → Lokacija logova*.
 
 Datoteka koja se ne da pročitati (krnja, ručno pokvarena) se ne prebriše: app je preimenuje
 u npr. `2026-07-15.json.corrupt-20260715-143000` i nastavi kao da je nema (prazan dan /
@@ -386,6 +399,7 @@ linux/src/
 | `NSSound("Glass")` | `canberra-gtk-play -i message` (+ fallbackovi) |
 | `NSPasteboard` | `gtk::Widget::clipboard()` |
 | `NSSavePanel` | `gtk::FileDialog` |
+| `NSOpenPanel` (lokacija logova) | `gtk::FileDialog::select_folder` |
 | `PanelFade` (`NSAnimationContext` + odgođeni `makeKey`) | `ui::PanelFade` (`set_opacity` u `glib::timeout` + odgođeno hvatanje tipki) |
 | `EntryEditor` (uređivač u listi, `@State draft`) | `EntryEditor` (`GtkBox`); sadržaj se ne slaže iznova dok je otvoren ni kad se podaci nisu promijenili (tick svake sekunde) |
 | SwiftUI `DatePicker(.hourAndMinute)` | dva `SpinButton`-a (sat + minuta) |

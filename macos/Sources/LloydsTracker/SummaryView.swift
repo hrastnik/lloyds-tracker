@@ -405,7 +405,7 @@ struct SummaryView: View {
 
             // Kratko, da uz tri gumba stane i u najuži prozor (520).
             Button {
-                NSWorkspace.shared.open(Store.directory)
+                NSWorkspace.shared.open(Store.logDirectory)
             } label: {
                 Text("Folder")
                     .padding(.vertical, 5)
@@ -415,7 +415,7 @@ struct SummaryView: View {
             .buttonStyle(.plain)
             .font(.system(size: 11))
             .foregroundStyle(Color.lloydsGray)
-            .help("Otvori folder s podacima")
+            .help("Otvori folder s logovima")
         }
         .controlSize(.regular)
         .padding(12)

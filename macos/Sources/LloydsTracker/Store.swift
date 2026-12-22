@@ -1,6 +1,7 @@
 import Foundation
 
-/// JSON pohrana u ~/Library/Application Support/LloydsTracker/
+/// JSON pohrana u ~/Library/Application Support/LloydsTracker/. Dnevni logovi mogu biti i u
+/// folderu iz postavki (`AppSettings.logFolder`); postavke, povijest i sesija su uvijek ovdje.
 enum Store {
     static var directory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -25,18 +26,135 @@ enum Store {
     static func dayKey(_ date: Date) -> String { Fmt.dayKey.string(from: date) }
 
     static func dayURL(_ key: String) -> URL {
-        directory.appendingPathComponent("\(key).json")
+        logDirectory.appendingPathComponent("\(key).json")
     }
 
     static func loadDay(_ key: String) -> [Entry] {
+        // Nestali folder (odspojen disk) nije prazan dan — inače bi idući zapis, kad se disk
+        // vrati, prebrisao cijeli dan samo novim unosom.
+        if logDirectory != directory, !isFolder(logDirectory) { fallBackToDefaultFolder() }
         guard let entries = load([Entry].self, from: dayURL(key)) else { return [] }
         return entries.sorted { $0.start < $1.start }
     }
 
     static func saveDay(_ key: String, entries: [Entry]) {
+        if writeDay(key, entries: entries) || logDirectory == directory { return }
+        // U odabrani folder se ne može pisati — dan se spremi u zadani, a vrati se natrag
+        // čim je folder opet dostupan (`useLogFolder`).
+        fallBackToDefaultFolder()
+        writeDay(key, entries: merged(entries, with: loadDay(key)))
+    }
+
+    @discardableResult
+    private static func writeDay(_ key: String, entries: [Entry]) -> Bool {
         let sorted = entries.sorted { $0.start < $1.start }
-        guard let data = try? encoder.encode(sorted) else { return }
-        try? data.write(to: dayURL(key), options: .atomic)
+        guard let data = try? encoder.encode(sorted) else { return false }
+        return (try? data.write(to: dayURL(key), options: .atomic)) != nil
+    }
+
+    // MARK: Folder s logovima
+
+    /// Folder u koji se trenutno upisuju dnevni logovi — odabrani, ili zadani dok odabrani
+    /// nije dostupan.
+    private(set) static var logDirectory = directory
+    /// Odabrani folder nije dostupan (odspojen disk, obrisan, bez prava pisanja) — logovi
+    /// privremeno idu u zadani.
+    private(set) static var logFolderUnavailable = false
+
+    /// Prebaci logove na `path` (prazno = zadani folder) i preseli onamo one iz zadanog
+    /// foldera — i kod promjene lokacije i kod povratka nedostupnog foldera. Vraća broj
+    /// logova koji se nisu dali preseliti.
+    @discardableResult
+    static func useLogFolder(_ path: String) -> Int {
+        logDirectory = directory
+        logFolderUnavailable = false
+        guard !path.isEmpty else { return 0 }
+        guard isWritableFolder(path) else {
+            logFolderUnavailable = true
+            return 0
+        }
+        logDirectory = URL(fileURLWithPath: path, isDirectory: true)
+        return moveLogs(from: directory, to: logDirectory)
+    }
+
+    /// Folder postoji i u njega se stvarno može pisati (probni zapis — prava sama po sebi ne
+    /// govore ništa o macOS zaštiti foldera ni o mrežnom disku). Ne stvara se: nepostojeći
+    /// folder je najčešće odspojen disk.
+    static func isWritableFolder(_ path: String) -> Bool {
+        guard path.hasPrefix("/") else { return false }
+        let folder = URL(fileURLWithPath: path, isDirectory: true)
+        return isFolder(folder) && withProbe(in: folder) { _ in true } == true
+    }
+
+    /// Isti folder, i kad je putanja drukčija (simbolički link, velika/mala slova).
+    static func isSameFolder(_ a: URL, _ b: URL) -> Bool? {
+        withProbe(in: a) { name in
+            FileManager.default.fileExists(atPath: b.appendingPathComponent(name).path)
+        }
+    }
+
+    /// Preseli dnevne logove. Dan koji na odredištu već postoji se spoji, ništa se ne
+    /// prebriše; datoteka koja nije ispravan log ostaje gdje je. Vraća broj nepreseljenih.
+    @discardableResult
+    static func moveLogs(from source: URL, to target: URL) -> Int {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: source.path)) ?? []
+        let logs = names.filter(isLogName).sorted()
+        guard !logs.isEmpty else { return 0 }
+        guard let same = isSameFolder(target, source) else { return logs.count }
+        if same { return 0 }
+        return logs.filter {
+            !moveLog(from: source.appendingPathComponent($0), to: target.appendingPathComponent($0))
+        }.count
+    }
+
+    private static func moveLog(from source: URL, to target: URL) -> Bool {
+        guard var data = try? Data(contentsOf: source),
+              let entries = try? decoder.decode([Entry].self, from: data) else { return false }
+        if FileManager.default.fileExists(atPath: target.path) {
+            guard let existing = try? decoder.decode([Entry].self, from: Data(contentsOf: target)),
+                  let both = try? encoder.encode(merged(entries, with: existing)) else { return false }
+            data = both
+        }
+        // Original se briše tek kad je zapis na odredištu uspio.
+        do {
+            try data.write(to: target, options: .atomic)
+            try FileManager.default.removeItem(at: source)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Unosi iz oba popisa; kod istog `id`-a vrijedi `entries`.
+    private static func merged(_ entries: [Entry], with other: [Entry]) -> [Entry] {
+        let ids = Set(entries.map(\.id))
+        return (entries + other.filter { !ids.contains($0.id) }).sorted { $0.start < $1.start }
+    }
+
+    private static func fallBackToDefaultFolder() {
+        NSLog("LloydsTracker: folder s logovima nije dostupan: %@", logDirectory.path)
+        logDirectory = directory
+        logFolderUnavailable = true
+    }
+
+    /// `2026-07-15.json`
+    private static func isLogName(_ name: String) -> Bool {
+        name.range(of: #"^[0-9]{4}-[0-9]{2}-[0-9]{2}\.json$"#, options: .regularExpression) != nil
+    }
+
+    private static func isFolder(_ url: URL) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+
+    /// Zapiše praznu probnu datoteku, pozove `body` s njezinim imenom i obriše je. nil = u
+    /// folder se ne može pisati.
+    private static func withProbe<T>(in folder: URL, _ body: (String) -> T) -> T? {
+        let name = ".lloyds-tracker-\(UUID().uuidString)"
+        let probe = folder.appendingPathComponent(name)
+        guard (try? Data().write(to: probe)) != nil else { return nil }
+        defer { try? FileManager.default.removeItem(at: probe) }
+        return body(name)
     }
 
     // MARK: Settings

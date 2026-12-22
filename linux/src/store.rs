@@ -1,17 +1,28 @@
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Local};
 use serde::de::DeserializeOwned;
+use uuid::Uuid;
 
 use crate::models::{AppSettings, Entry, SavedSession};
 use crate::theme::Fmt;
 
 /// JSON pohrana u `$XDG_DATA_HOME/LloydsTracker/` (praktički `~/.local/share/LloydsTracker/`).
 /// Isti format kao macOS `~/Library/Application Support/LloydsTracker/` i Windows
-/// `%APPDATA%\LloydsTracker\` — datoteke se mogu prenositi među portovima.
+/// `%APPDATA%\LloydsTracker\` — datoteke se mogu prenositi među portovima. Dnevni logovi mogu
+/// biti i u folderu iz postavki (`AppSettings::log_folder`); postavke, povijest i sesija su
+/// uvijek ovdje.
 pub struct Store;
+
+thread_local! {
+    /// Folder u koji se trenutno upisuju dnevni logovi (None = zadani).
+    static LOG_DIRECTORY: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    static LOG_FOLDER_UNAVAILABLE: Cell<bool> = const { Cell::new(false) };
+}
 
 impl Store {
     pub fn directory() -> PathBuf {
@@ -32,21 +43,121 @@ impl Store {
     }
 
     pub fn day_path(key: &str) -> PathBuf {
-        Self::directory().join(format!("{key}.json"))
+        Self::log_directory().join(format!("{key}.json"))
     }
 
     pub fn load_day(key: &str) -> Vec<Entry> {
+        // Nestali folder (odspojen disk) nije prazan dan — inače bi idući zapis, kad se disk
+        // vrati, prebrisao cijeli dan samo novim unosom.
+        if Self::has_custom_log_directory() && !Self::log_directory().is_dir() {
+            Self::fall_back_to_default_folder();
+        }
         let mut entries: Vec<Entry> = load(&Self::day_path(key)).unwrap_or_default();
         entries.sort_by_key(|e| e.start);
         entries
     }
 
     pub fn save_day(key: &str, entries: &[Entry]) {
+        if Self::write_day(key, entries) || !Self::has_custom_log_directory() {
+            return;
+        }
+        // U odabrani folder se ne može pisati — dan se spremi u zadani, a vrati se natrag
+        // čim je folder opet dostupan (`use_log_folder`).
+        Self::fall_back_to_default_folder();
+        let both = merged(entries, &Self::load_day(key));
+        Self::write_day(key, &both);
+    }
+
+    fn write_day(key: &str, entries: &[Entry]) -> bool {
         let mut sorted = entries.to_vec();
         sorted.sort_by_key(|e| e.start);
-        if let Ok(json) = serde_json::to_string_pretty(&sorted) {
-            write_atomic(&Self::day_path(key), &json);
+        match serde_json::to_string_pretty(&sorted) {
+            Ok(json) => write_atomic(&Self::day_path(key), &json),
+            Err(_) => false,
         }
+    }
+
+    // MARK: Folder s logovima
+
+    /// Folder u koji se trenutno upisuju dnevni logovi — odabrani, ili zadani dok odabrani
+    /// nije dostupan.
+    pub fn log_directory() -> PathBuf {
+        LOG_DIRECTORY
+            .with_borrow(|d| d.clone())
+            .unwrap_or_else(Self::directory)
+    }
+
+    fn has_custom_log_directory() -> bool {
+        LOG_DIRECTORY.with_borrow(|d| d.is_some())
+    }
+
+    /// Odabrani folder nije dostupan (odspojen disk, obrisan, bez prava pisanja) — logovi
+    /// privremeno idu u zadani.
+    pub fn log_folder_unavailable() -> bool {
+        LOG_FOLDER_UNAVAILABLE.get()
+    }
+
+    /// Prebaci logove na `path` (prazno = zadani folder) i preseli onamo one iz zadanog
+    /// foldera — i kod promjene lokacije i kod povratka nedostupnog foldera. Vraća broj
+    /// logova koji se nisu dali preseliti.
+    pub fn use_log_folder(path: &str) -> usize {
+        LOG_DIRECTORY.set(None);
+        LOG_FOLDER_UNAVAILABLE.set(false);
+        if path.is_empty() {
+            return 0;
+        }
+        if !Self::is_writable_folder(path) {
+            LOG_FOLDER_UNAVAILABLE.set(true);
+            return 0;
+        }
+        LOG_DIRECTORY.set(Some(PathBuf::from(path)));
+        Self::move_logs(&Self::directory(), Path::new(path))
+    }
+
+    /// Folder postoji i u njega se stvarno može pisati (probni zapis — prava sama po sebi ne
+    /// govore ništa o mrežnom disku ni o disku montiranom samo za čitanje). Ne stvara se:
+    /// nepostojeći folder je najčešće odspojen disk.
+    pub fn is_writable_folder(path: &str) -> bool {
+        let folder = Path::new(path);
+        folder.is_absolute() && folder.is_dir() && with_probe(folder, |_| true) == Some(true)
+    }
+
+    /// Isti folder, i kad je putanja drukčija (simbolički link, bind mount). `None` = u `a` se
+    /// ne može pisati.
+    pub fn is_same_folder(a: &Path, b: &Path) -> Option<bool> {
+        with_probe(a, |name| b.join(name).exists())
+    }
+
+    /// Preseli dnevne logove. Dan koji na odredištu već postoji se spoji, ništa se ne
+    /// prebriše; datoteka koja nije ispravan log ostaje gdje je. Vraća broj nepreseljenih.
+    pub fn move_logs(source: &Path, target: &Path) -> usize {
+        let Ok(dir) = fs::read_dir(source) else { return 0 };
+        let mut logs: Vec<String> = dir
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| is_log_name(name))
+            .collect();
+        logs.sort();
+        if logs.is_empty() {
+            return 0;
+        }
+        match Self::is_same_folder(target, source) {
+            None => logs.len(),
+            Some(true) => 0,
+            Some(false) => logs
+                .iter()
+                .filter(|name| !move_log(&source.join(name), &target.join(name)))
+                .count(),
+        }
+    }
+
+    fn fall_back_to_default_folder() {
+        eprintln!(
+            "LloydsTracker: folder s logovima nije dostupan: {}",
+            Self::log_directory().display()
+        );
+        LOG_DIRECTORY.set(None);
+        LOG_FOLDER_UNAVAILABLE.set(true);
     }
 
     // MARK: Settings
@@ -106,6 +217,56 @@ impl Store {
     }
 }
 
+// MARK: Selidba logova
+
+/// Čita i piše umjesto `rename` — odredište je često na drugom disku.
+fn move_log(source: &Path, target: &Path) -> bool {
+    let Ok(mut data) = fs::read_to_string(source) else { return false };
+    let Ok(entries) = serde_json::from_str::<Vec<Entry>>(&data) else { return false };
+    match fs::read_to_string(target) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return false,
+        Ok(s) => {
+            let Ok(existing) = serde_json::from_str::<Vec<Entry>>(&s) else { return false };
+            let Ok(both) = serde_json::to_string_pretty(&merged(&entries, &existing)) else { return false };
+            data = both;
+        }
+    }
+    // Original se briše tek kad je zapis na odredištu uspio.
+    write_atomic(target, &data) && fs::remove_file(source).is_ok()
+}
+
+/// Unosi iz oba popisa; kod istog `id`-a vrijedi `entries`.
+fn merged(entries: &[Entry], other: &[Entry]) -> Vec<Entry> {
+    let ids: HashSet<_> = entries.iter().map(|e| e.id).collect();
+    let mut both = entries.to_vec();
+    both.extend(other.iter().filter(|e| !ids.contains(&e.id)).cloned());
+    both.sort_by_key(|e| e.start);
+    both
+}
+
+/// `2026-07-15.json`
+fn is_log_name(name: &str) -> bool {
+    name.strip_suffix(".json").is_some_and(|day| {
+        day.len() == 10
+            && day
+                .bytes()
+                .enumerate()
+                .all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() })
+    })
+}
+
+/// Zapiše praznu probnu datoteku, pozove `body` s njezinim imenom i obriše je. `None` = u
+/// folder se ne može pisati.
+fn with_probe<T>(folder: &Path, body: impl FnOnce(&str) -> T) -> Option<T> {
+    let name = format!(".lloyds-tracker-{}", Uuid::new_v4());
+    let probe = folder.join(&name);
+    fs::write(&probe, "").ok()?;
+    let result = body(&name);
+    let _ = fs::remove_file(&probe);
+    Some(result)
+}
+
 // MARK: Pokvarene datoteke
 
 /// Nepostojeća datoteka → `None`. Datoteka koja se ne da pročitati ili dekodirati (krnja,
@@ -148,17 +309,21 @@ fn quarantine(path: &Path) {
 }
 
 /// Upis preko temp datoteke + rename, da pad usred pisanja ne ostavi krnji JSON.
-/// Neuspjeh se guta — tracker nikad ne smije pasti zbog zapisa na disk.
-fn write_atomic(path: &PathBuf, contents: &str) {
+/// Neuspjeh samo vrati `false` — tracker nikad ne smije pasti zbog zapisa na disk.
+fn write_atomic(path: &Path, contents: &str) -> bool {
     let tmp = path.with_extension("json.tmp");
-    if fs::write(&tmp, contents).is_ok() {
-        let _ = fs::rename(&tmp, path);
+    let written = fs::write(&tmp, contents).and_then(|()| fs::rename(&tmp, path)).is_ok();
+    if !written {
+        let _ = fs::remove_file(&tmp);
     }
+    written
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::EntryKind;
+    use chrono::{Duration, TimeZone};
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("lloyds-store-{name}-{}", std::process::id()));
@@ -212,5 +377,93 @@ mod tests {
         assert!(files.iter().any(|f| f.starts_with("history.json.corrupt-")), "{files:?}");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn entry(text: &str, hour: i64) -> Entry {
+        let start = Local.with_ymd_and_hms(2026, 1, 1, 8, 0, 0).unwrap() + Duration::hours(hour);
+        Entry::new(start, start + Duration::minutes(15), text.to_string(), EntryKind::Work)
+    }
+
+    fn write_log(dir: &Path, day: &str, entries: &[Entry]) {
+        assert!(write_atomic(&dir.join(format!("{day}.json")), &serde_json::to_string(entries).unwrap()));
+    }
+
+    fn texts(path: &Path) -> Vec<String> {
+        let entries: Vec<Entry> = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        entries.into_iter().map(|e| e.text).collect()
+    }
+
+    #[test]
+    fn logs_move_and_merge() {
+        let root = temp_dir("move");
+        let (a, b) = (root.join("a"), root.join("b č"));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        let shared = entry("staro", 2);
+        let mut edited = shared.clone();
+        edited.text = "novo".into();
+        write_log(&a, "2026-01-01", &[entry("jedan", 1), edited]);
+        write_log(&b, "2026-01-01", &[shared, entry("tri", 3)]);
+        write_log(&a, "2026-01-02", &[entry("sam", 1)]);
+        fs::write(a.join("2026-01-03.json"), "krnje").unwrap();
+        fs::write(a.join("settings.json"), "{}").unwrap();
+
+        // Isti folder preko drugog puta — ništa se ne smije obrisati.
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&a, &link).unwrap();
+        assert_eq!(Store::move_logs(&a, &link), 0);
+        assert_eq!(names(&a).len(), 4);
+
+        // Neispravan log ostaje i broji se; postavke se ne diraju; isti dan se spoji.
+        assert_eq!(Store::move_logs(&a, &b), 1);
+        assert_eq!(names(&a), ["2026-01-03.json", "settings.json"]);
+        assert_eq!(names(&b), ["2026-01-01.json", "2026-01-02.json"]);
+        assert_eq!(texts(&b.join("2026-01-01.json")), ["jedan", "novo", "tri"]);
+
+        // Odredište ne postoji → ništa se ne seli.
+        assert_eq!(Store::move_logs(&b, &root.join("nema")), 2);
+        assert_eq!(names(&b).len(), 2);
+        assert!(!Store::is_writable_folder(root.join("nema").to_str().unwrap()));
+        assert!(!Store::is_writable_folder("relativno"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Jedini test koji dira `XDG_DATA_HOME` (vrijedi za cijeli proces).
+    #[test]
+    fn unavailable_folder_falls_back_and_returns() {
+        let root = temp_dir("fallback");
+        std::env::set_var("XDG_DATA_HOME", &root);
+        let default = Store::directory();
+        assert!(default.starts_with(&root));
+        let chosen = root.join("disk");
+        fs::create_dir_all(&chosen).unwrap();
+
+        Store::save_day("2026-01-01", &[entry("jedan", 1)]);
+        assert_eq!(Store::use_log_folder(chosen.to_str().unwrap()), 0);
+        assert_eq!(names(&chosen), ["2026-01-01.json"]);
+        assert!(names(&default).is_empty());
+
+        // Disk nestane: zapis ide u zadani folder, a nestali se ne stvara.
+        let unplugged = root.join("odspojen");
+        fs::rename(&chosen, &unplugged).unwrap();
+        Store::save_day("2026-01-01", &[entry("dva", 2)]);
+        assert!(Store::log_folder_unavailable());
+        assert_eq!(names(&default), ["2026-01-01.json"]);
+        assert!(!chosen.exists());
+
+        // Vrati se: dan se spoji s onim na disku.
+        fs::rename(&unplugged, &chosen).unwrap();
+        assert_eq!(Store::use_log_folder(chosen.to_str().unwrap()), 0);
+        assert!(!Store::log_folder_unavailable());
+        assert_eq!(texts(&chosen.join("2026-01-01.json")), ["jedan", "dva"]);
+        assert!(names(&default).is_empty());
+
+        // Natrag na zadani.
+        assert_eq!(Store::use_log_folder(""), 0);
+        assert_eq!(Store::move_logs(&chosen, &Store::log_directory()), 0);
+        assert_eq!(names(&default), ["2026-01-01.json"]);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
